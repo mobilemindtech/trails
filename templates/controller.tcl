@@ -4,10 +4,10 @@ namespace import ::trails::controllers::Controller
 
 namespace eval ::controllers {
 
+  # permit: the fields a form (or JSON) may set
   oo::class create __NAME__Controller {
     Controller {
       scaffold true
-      # the fields a form (or JSON) may set
       permit {__PERMIT__}
     }
 

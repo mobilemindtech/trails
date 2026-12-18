@@ -358,7 +358,8 @@ namespace eval ::trails::auth {
     set ctx [dict create \
                next [next_path [::tfast::req query $req next [::tfast::req form $req next ""]]] \
                error $error username $username otp $otp action [cfg login /login] \
-               csrf_token [::trails::csrf::token $req] csrf_field [::trails::csrf::field $req]]
+               csrf_token [::trails::csrf::token $req] csrf_field [::trails::csrf::field $req] \
+               t [::trails::i18n::tree] locale [::trails::i18n::current]]
     set file [::trails::views::find [cfg login_view login.html]]
     if {$file ne ""} {
       return [::tfast::render -status $status -html [::trails::views::render_file $file $ctx]]
@@ -368,9 +369,9 @@ namespace eval ::trails::auth {
 
   proc default_login_page {ctx} {
     dict with ctx {}
-    ::trails::html::document -title Login -body-attrs {-style "font-family:sans-serif;max-width:22rem;margin:4rem auto"} {
+    ::trails::html::document -title [::trails::i18n::t auth.title] -body-attrs {-style "font-family:sans-serif;max-width:22rem;margin:4rem auto"} {
       ::trails::html::form -method post -action $action {
-        ::trails::html::h1 - Login
+        ::trails::html::h1 - [::trails::i18n::t auth.title]
         if {$error ne ""} {
           ::trails::html::p -role alert -style color:#b00 - $error
         }
@@ -380,14 +381,14 @@ namespace eval ::trails::auth {
         }
         ::trails::html::p {
           ::trails::html::label {
-            ::trails::html::t Username
+            ::trails::html::t [::trails::i18n::t auth.username]
             ::trails::html::br
             ::trails::html::input -name username -value $username -required 1 -autofocus 1 -autocomplete username
           }
         }
         ::trails::html::p {
           ::trails::html::label {
-            ::trails::html::t Password
+            ::trails::html::t [::trails::i18n::t auth.password]
             ::trails::html::br
             ::trails::html::input -type password -name password -required 1 -autocomplete current-password
           }
@@ -395,13 +396,13 @@ namespace eval ::trails::auth {
         if {$otp} {
           ::trails::html::p {
             ::trails::html::label {
-              ::trails::html::t "Authenticator code"
+              ::trails::html::t [::trails::i18n::t auth.otp]
               ::trails::html::br
               ::trails::html::input -name otp -inputmode numeric -autocomplete one-time-code -pattern {[0-9]{6}}
             }
           }
         }
-        ::trails::html::button - Login
+        ::trails::html::button - [::trails::i18n::t auth.submit]
       }
     }
   }
@@ -415,8 +416,8 @@ namespace eval ::trails::auth {
 
     lassign [login_user $username $password $otp] status user
     if {$status ne "ok"} {
-      set msgs [dict merge {invalid {invalid username or password} inactive {user disabled} otp {authenticator code required or wrong}} \
-                  [cfg messages {}]]
+      set msgs [dict merge [dict create invalid [::trails::i18n::t auth.invalid] inactive [::trails::i18n::t auth.inactive] \
+                              otp [::trails::i18n::t auth.code]] [cfg messages {}]]
       set msg [dict get $msgs $user]
       if {$json} {
         return [::tfast::render -status 401 -json [::sjson::encode dict [dict create error $msg otp [expr {$user eq "otp"}]] -tpl {error str otp bool} -indent false]]
@@ -436,6 +437,8 @@ namespace eval ::trails::auth {
     } else {
       set resp [::tfast::redirect [next_path [dict getdef $in next ""]] 303]
     }
+    # a new id for the session of the server (session fixation)
+    if {[::trails::session::active?]} { ::trails::session::regenerate }
     session_cookie $resp $token
   }
 
@@ -451,12 +454,16 @@ namespace eval ::trails::auth {
   # The response with the session of the user (after a sign up, for
   # example): the cookie, as a login does
   proc start_session {resp user} {
+    # a new id for the session of the server: the one before the login is
+    # no good anymore (session fixation)
+    if {[::trails::session::active?]} { ::trails::session::regenerate }
     session_cookie $resp [token $user]
   }
 
   # The response without the session
   proc end_session {resp} {
     variable cookie
+    if {[::trails::session::active?]} { ::trails::session::destroy }
     ::tfast::resp cookie $resp $cookie "" -maxage 0 -path /
   }
 

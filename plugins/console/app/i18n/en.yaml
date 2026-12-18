@@ -1,0 +1,15 @@
+console:
+  title: Console
+  warning: The code runs in the server, with the application and its database. Each run goes to the log.
+  placeholder: "puts [::domain::Product count]"
+  run: Run
+  hint: Ctrl+Enter
+  rollback: roll back the database at the end
+  history: History
+  clear: Clear
+  output: Output
+  result: Result
+  error: Error
+  ai_placeholder: "Ask the AI for code: the 5 products with the least stock"
+  ai_ask: Ask the AI
+  ai_hint: the code goes to the editor; review it before you run it

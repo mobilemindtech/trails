@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="{{locale}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf" content="{{csrf_token}}">
+  <meta name="console-run" content="{{path}}/run">
+  <meta name="console-ai" content="{% if ai %}{{path}}/ai{% endif %}">
+  <title>{{t.console.title}}</title>
+  <link rel="stylesheet" href="/public/trails-console/console.css">
+</head>
+<body>
+  <header>
+    <strong>{{t.console.title}}</strong>
+    <span class="env env-{{env}}">{{env}}</span>
+    <span class="user">{{user}}</span>
+  </header>
+  <p class="warning">{{t.console.warning}}</p>
+  <main>
+    <section class="editor">
+      {% if ai %}
+      <div class="bar ai">
+        <input id="prompt" type="text" placeholder="{{t.console.ai_placeholder}}">
+        <button id="ask" type="button" class="secondary">{{t.console.ai_ask}}</button>
+        <span class="hint">{{t.console.ai_hint}}</span>
+      </div>
+      {% endif %}
+      <textarea id="code" spellcheck="false" autofocus placeholder="{{t.console.placeholder}}"></textarea>
+      <div class="bar">
+        <button id="run" type="button">{{t.console.run}}</button>
+        <span class="hint">{{t.console.hint}}</span>
+        {% if rollback %}
+        <label><input id="rollback" type="checkbox"> {{t.console.rollback}}</label>
+        {% endif %}
+        <select id="history"><option value="">{{t.console.history}}</option></select>
+        <button id="clear" type="button" class="secondary">{{t.console.clear}}</button>
+      </div>
+    </section>
+    <section class="results">
+      <div class="meta" id="meta"></div>
+      <h2>{{t.console.output}}</h2>
+      <pre id="output"></pre>
+      <h2>{{t.console.result}}</h2>
+      <pre id="result"></pre>
+      <h2 class="err">{{t.console.error}}</h2>
+      <pre id="error" class="err"></pre>
+    </section>
+  </main>
+  <script src="/public/trails-console/console.js"></script>
+</body>
+</html>

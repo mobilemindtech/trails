@@ -1,0 +1,15 @@
+console:
+  title: Console
+  warning: O código roda no servidor, com a aplicação e o banco dela. Cada execução vai para o log.
+  placeholder: "puts [::domain::Product count]"
+  run: Executar
+  hint: Ctrl+Enter
+  rollback: desfazer as mudanças no banco no fim
+  history: Histórico
+  clear: Limpar
+  output: Saída
+  result: Resultado
+  error: Erro
+  ai_placeholder: "Peça código à IA: os 5 produtos com menos estoque"
+  ai_ask: Pedir à IA
+  ai_hint: o código vai para o editor; revise antes de executar

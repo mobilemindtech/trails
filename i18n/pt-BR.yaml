@@ -1,0 +1,39 @@
+# As mensagens do trails em português. Uma aplicação muda qualquer uma no
+# seu app/i18n/pt-BR.yaml.
+format:
+  decimal: ","
+  thousands: "."
+  date: "%d/%m/%Y"
+  datetime: "%d/%m/%Y %H:%M"
+
+auth:
+  title: Entrar
+  username: Usuário
+  password: Senha
+  otp: Código do autenticador
+  submit: Entrar
+  invalid: usuário ou senha inválidos
+  inactive: usuário desativado
+  code: código do autenticador ausente ou errado
+
+validation:
+  required: "informe {label}"
+  accepted: "aceite {label}"
+  int: "{label} deve ser um número inteiro"
+  number: "{label} deve ser um número"
+  bool: "{label} deve ser sim ou não"
+  date: "{label} deve ser uma data (AAAA-MM-DD)"
+  datetime: "{label} deve ser uma data e hora"
+  email: "{label} inválido"
+  url: "{label} inválida"
+  min: "{label} deve ser no mínimo {0}"
+  max: "{label} deve ser no máximo {0}"
+  length: "{label} deve ter de {0} a {1} caracteres"
+  min_length: "{label} deve ter ao menos {0} caracteres"
+  max_length: "{label} deve ter no máximo {0} caracteres"
+  format: "{label} inválido"
+  in: "{label} deve ser um de: {values}"
+  not_in: "{label} não é permitido"
+  confirm: "{label} não confere"
+  unique: "{label} já está em uso"
+  check: "{label} inválido"

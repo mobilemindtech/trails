@@ -1,0 +1,8 @@
+hello: Olá, {name}
+status:
+  paid: Pago
+items:
+  one: "{count} item"
+  other: "{count} itens"
+labels:
+  stars: as estrelas

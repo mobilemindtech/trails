@@ -114,6 +114,11 @@ namespace eval ::trails::database {
     return 1
   }
 
+  # Is there a datasource ($::tcldb::ds)?
+  proc active? {} {
+    expr {[info exists ::tcldb::ds] && $::tcldb::ds ne "" && [info commands $::tcldb::ds] ne ""}
+  }
+
   proc migrations_dir {} {
     config getdef datasource migrations ./app/migrations
   }

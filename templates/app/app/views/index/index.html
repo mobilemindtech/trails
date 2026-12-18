@@ -1,0 +1,17 @@
+{% extends ../templates/main.html %}
+{% block body %}
+<section class="hero">
+  <h1>{{t.welcome.title}}</h1>
+  <p class="lead">{{t.welcome.lead}}</p>
+  <p class="meta">Trails {{version}} · Tcl {{tcl}} · {{env}}</p>
+</section>
+<section class="steps">
+  <h2>{{t.welcome.next}}</h2>
+  <ol>
+    <li>{{t.welcome.edit}} <code>app/views/index/index.html</code> · <code>app/controllers/IndexController.tcl</code></li>
+    <li>{{t.welcome.scaffold}} <code>./app.tcl generate scaffold Post title:string body:text</code></li>
+    <li>{{t.welcome.test}} <code>./app.tcl test</code></li>
+    <li>{{t.welcome.routes}} <code>./app.tcl routes</code></li>
+  </ol>
+</section>
+{% endblock %}

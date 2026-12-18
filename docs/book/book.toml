@@ -1,7 +1,7 @@
 [book]
 title = "Trails: Tcl on Rails"
 authors = ["Ricardo Bocchi"]
-language = "pt-BR"
+language = "en"
 src = "src"
 
 [output.html]

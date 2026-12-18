@@ -1,0 +1,158 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+::trails::testing::boot
+namespace import ::trails::testing::*
+
+proc st {resp} { dict get $resp status }
+proc body {resp} { string trim [dict get $resp body] }
+
+test plugins_loaded {./plugins first, then those of trails} -body {
+  list [::trails::plugins::names] [file tail [file dirname [::trails::plugins::dir hello]]] \
+    [file tail [file dirname [::trails::plugins::dir console]]]
+} -result {{hello console observability ai} plugins plugins}
+
+test plugin_options {the defaults and the yaml} -body {
+  ::trails::plugins::options hello
+} -result {greeting Oi punct !}
+
+test plugin_files_routes_views_messages {its service, its http, its controller and views; the app's messages win} -body {
+  list [body [request GET /hello/plugin]] [body [request GET /helloPlugin/hi]] \
+    [expr {"/hello/plugin" in [lmap r $::trails::app::routes { dict get $r path }]}]
+} -result {{Oi! plugin} {Hi from the plugin|Paid} 1}
+
+test plugin_command {} -body {
+  ::trails::plugins::run_command hello a b
+} -result {hello a b from ::trails::plugins::hello}
+
+test plugin_errors {} -setup {
+  set old [::trails::configs::config getdef plugins {}]
+} -body {
+  set r {}
+  foreach p {{nope {}} {Bad! {}}} {
+    ::trails::configs::config set plugins $p
+    catch {::trails::plugins::load} e
+    lappend r [lindex [split $e :] 0]
+  }
+  catch {::trails::plugins::define x {}} e
+  lappend r [string range $e 0 21]
+} -cleanup {
+  ::trails::configs::config set plugins $old
+  ::trails::plugins::load
+} -result {{plugin nope not found} {invalid plugin name "Bad!"} {plugin x: define it in}}
+
+test console_off_in_test_without_auth {no routes: it needs auth outside dev} -body {
+  st [request GET /console]
+} -result 404
+
+test console_run {output, result, errors, a namespace of each run} -setup {
+  ::trails::testing::reset_database
+} -body {
+  set a [::trails::plugins::console::run {puts "n=[::domain::Note count]"; set x 41; incr x}]
+  set b [::trails::plugins::console::run {info exists x}]
+  set c [::trails::plugins::console::run {error boom}]
+  set d [::trails::plugins::console::run {puts -nonewline a; puts stdout b; return}]
+  list [dict get $a output] [dict get $a result] [dict get $b result] \
+    [string match "boom*" [dict get $c error]] [dict get $d output]
+} -result [list "n=0\n" 42 0 1 "ab\n"]
+
+test console_rollback {the changes are undone} -setup {
+  ::trails::testing::reset_database
+} -body {
+  set r [::trails::plugins::console::run {[::domain::Note new title kept] save; ::domain::Note count} 1]
+  list [dict get $r result] [dict get $r rolled_back] [::domain::Note count]
+} -result {1 1 0}
+
+test console_output_limit {} -setup {
+  ::trails::configs::config set plugins [dict create hello {} console {max_output 10}]
+} -body {
+  dict get [::trails::plugins::console::run {puts [string repeat x 50]}] output
+} -cleanup {
+  ::trails::configs::config set plugins [dict create hello {greeting Oi} console {} observability {metrics_token tok slow_ms 0} ai {api_key test-key max_retries 1}]
+} -result "xxxxxxxxxx\n... (output cut at 10 bytes)\n"
+
+proc metric {text name} {
+  foreach line [split $text \n] {
+    if {[string first $name $line] == 0} { return [lindex $line end] }
+  }
+  return ""
+}
+
+test obs_counts_requests {by method, route and status; errors too; a trace id} -setup {
+  ::trails::plugins::observability::reset
+} -body {
+  request GET /site/pages/hello
+  request GET /site/pages/hello
+  request GET /site/pages/boom
+  set r [request GET /nope/at/all]
+  set text [::trails::plugins::observability::metrics]
+  list [metric $text {trails_http_requests_total{method="GET",route="/site/pages/hello",status="200"}}] \
+    [metric $text {trails_http_requests_total{method="GET",route="/site/pages/boom",status="500"}}] \
+    [metric $text {trails_http_requests_total{method="GET",route="(unmatched)",status="404"}}] \
+    [metric $text {trails_http_request_duration_seconds_count{method="GET",route="/site/pages/hello"}}] \
+    [metric $text {trails_http_request_duration_seconds_bucket{method="GET",route="/site/pages/hello",le="+Inf"}}] \
+    [metric $text trails_http_requests_in_flight] \
+    [regexp {^[0-9a-f]{32}$} [::trails::testing::header $r x-trace-id]]
+} -result {2 1 1 2 2 0 1}
+
+test obs_traceparent {the trace of the caller goes on} -body {
+  set tp 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01
+  ::trails::testing::header [request GET /site/pages/hello -headers [list traceparent $tp]] x-trace-id
+} -result 0af7651916cd43dd8448eb211c80319c
+
+test obs_metrics_access {the token, else 401} -body {
+  list [st [request GET /metrics]] [st [request GET /metrics -headers {authorization {Bearer nope}}]] \
+    [st [set m [request GET /metrics -headers {authorization {Bearer tok}}]]] \
+    [string match "text/plain; version=0.0.4*" [::trails::testing::header $m content-type]] \
+    [regexp {trails_info\{version="[^"]+",env="test"} [body $m]]
+} -result {401 401 200 1 1}
+
+test obs_health_and_ready {} -setup {
+  set ::up 1
+  ::trails::plugins::observability::check thing {apply {{} { return $::up }}}
+} -body {
+  set a [request GET /ready]
+  set ::up 0
+  set b [request GET /ready]
+  list [body [request GET /health]] [st $a] [st $b] [string match "*\"database\":\{\"status\":\"ok\"*" [body $a]] \
+    [string match "*\"thing\":\{\"status\":\"fail\"*" [body $b]]
+} -cleanup {
+  dict unset ::trails::plugins::observability::Checks thing
+} -result {{{"status":"ok"}} 200 503 1 1}
+
+test obs_sql_jobs_mails {the events and the queries} -setup {
+  ::trails::testing::reset_database
+  ::trails::plugins::observability::reset
+} -body {
+  ::domain::Note count
+  catch {$::tcldb::ds select {select nope from note}}
+  set ::tally {}
+  ::trails::jobs::enqueue Tally 1
+  catch {::trails::jobs::enqueue Tally boom}
+  ::trails::mail::send -to a@b.co -from c@d.co -subject x -text y
+  set text [::trails::plugins::observability::metrics]
+  list [expr {[metric $text {trails_sql_queries_total{result="ok"}}] >= 1}] \
+    [metric $text {trails_sql_queries_total{result="error"}}] \
+    [metric $text {trails_jobs_total{job="::jobs::Tally",result="done"}}] \
+    [metric $text {trails_jobs_total{job="::jobs::Tally",result="failed"}}] \
+    [metric $text {trails_mails_total{result="sent"}}]
+} -result {1 1 1 1 1}
+
+test obs_data_and_log {the JSON of the page; a JSON line per request} -setup {
+  ::trails::plugins::observability::reset
+  set ::lines {}
+  proc ::obs_log {text} { lappend ::lines $text }
+  ${::trails::plugins::observability::log}::logproc info ::obs_log
+  ${::trails::plugins::observability::log}::setlevel info
+  ::trails::configs::config set plugins observability log_requests true
+} -body {
+  request GET /site/pages/hello
+  set d [::sjson::decode [::trails::plugins::observability::data]]
+  list [dict get $d requests] [dict get [lindex [dict get $d routes] 0] route] \
+    [regexp {^\{"time":"[^"]+","method":"GET","path":"/site/pages/hello","route":"/site/pages/hello","status":200,"ms":[0-9.]+,"sql":0} [lindex $::lines 0]]
+} -cleanup {
+  ::trails::configs::config set plugins observability log_requests false
+  ${::trails::plugins::observability::log}::logproc info ${::trails::plugins::observability::log}::stdoutcmd
+} -result {1 /site/pages/hello 1}
+
+cleanupTests

@@ -169,8 +169,16 @@ namespace eval ::trails::template::generator {
     dict for {f t} [dict get $m fields] {
       lappend lines "        $f {{${f}_ [type_info $t tcl]} {json $f [type_info $t json]}}"
     }
+    set rules {}
+    dict for {f t} [dict get $m fields] {
+      switch -- $t {
+        string { lappend rules "        $f {{max_length 255}}" }
+        date { lappend rules "        $f {date}" }
+        datetime { lappend rules "        $f {datetime}" }
+      }
+    }
     write $m ./app/domain/[dict get $m var].tcl \
-      [template domain.tcl $m [list __FIELDS__ [join $lines \n]]]
+      [template domain.tcl $m [list __FIELDS__ [join $lines \n] __RULES__ [join $rules \n]]]
     ensure_test_support $m
     write $m ./tests/domain/[dict get $m Name].test \
       [template domain-test.tcl $m [list __SAMPLE__ [sample $m]]]

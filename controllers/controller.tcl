@@ -604,12 +604,30 @@ namespace eval ::trails::controllers {
                   base [expr {$Base eq "" ? "/" : $Base}] \
                   prefix [string trimright $Base /] \
                   csrf_token [::trails::csrf::token $Request] \
+                  t [::trails::i18n::tree] \
+                  locale [::trails::i18n::current] \
+                  locales [::trails::i18n::locales] \
                   csrf_field [::trails::csrf::field $Request] \
+                  flash [::trails::session::flashes] \
                   env [::trails::configs::getenv]]
       if {"view_context" in [info object methods [self] -all]} {
         set base [dict merge $base [my view_context $Request]]
       }
       dict merge $base $ctx
+    }
+
+    # The session: my session get|set|unset|exists|all|clear|destroy|regenerate|id ...
+    method session {cmd args} {
+      tailcall ::trails::session::$cmd {*}$args
+    }
+
+    # A message for the next request: my flash notice "Saved"; -now: this one
+    method flash {key value args} {
+      if {"-now" in $args} {
+        ::trails::session::flash_now $key $value
+      } else {
+        ::trails::session::flash $key $value
+      }
     }
 
     method redirect {url {status 302}} {
@@ -647,6 +665,49 @@ namespace eval ::trails::controllers {
       }
       dict unset values _method
       return $values
+    }
+
+    # The values of the form (or JSON) for a model, in the types of its
+    # fields (see ::trails::domain::bind): the fields of -permit, else of
+    # the option permit, else every field but the key. -model: the model
+    # (default: the domain of the controller). -into ENTITY: set them in
+    # the entity too. A checkbox not sent is 0 when the body is a form
+    method bind {req args} {
+      set o [dict merge {-model "" -permit {} -into ""} $args]
+      set cls [dict get $o -model]
+      if {$cls eq ""} {
+        if {[dict get $o -into] ne ""} {
+          set cls [info object class [dict get $o -into]]
+        } else {
+          set cls [my Trails_domain]
+        }
+      }
+      set permit [dict get $o -permit]
+      if {![llength $permit]} { set permit [dict getdef $Cfg permit {}] }
+      set form [regexp -nocase {^(application/x-www-form-urlencoded|multipart/form-data)} [dict get $req ctype]]
+      set values [::trails::domain::bind $cls [my input $req] -permit $permit -checkboxes $form]
+      if {[dict get $o -into] ne ""} {
+        [dict get $o -into] props {*}$values
+      }
+      return $values
+    }
+
+    # The model of the controller: the option domain, the domain of its
+    # service, or ::domain::<Name>
+    method Trails_domain {} {
+      if {[dict exists $Cfg domain]} {
+        set d [dict get $Cfg domain]
+        return [expr {[string match ::* $d] ? $d : "::domain::$d"}]
+      }
+      if {$Service ne "" && ![catch {$Service domain} d]} { return $d }
+      set d ::domain::$Name
+      if {[::trails::domain::is_model $d]} { return $d }
+      return -code error -errorcode {TRAILS BIND} "[info object class [self]] has no model: use bind -model"
+    }
+
+    # A message of the locale of the request (see ::trails::i18n::t)
+    method t {key args} {
+      ::trails::i18n::t $key {*}$args
     }
 
     # The parameter of the route, the form or the query
@@ -773,13 +834,7 @@ namespace eval ::trails::controllers {
     # every field of the model but the key. A model with fields a client
     # must not set (roles, user_id, price...) needs permit
     method Scaffold_values {req} {
-      set values [my input $req]
-      set key [::trails::domain::key [[my Scaffold_service] domain]]
-      dict unset values $key
-      if {[dict exists $Cfg permit]} {
-        set values [dict filter $values script {k v} { expr {$k in [dict get $Cfg permit]} }]
-      }
-      return $values
+      my bind $req -model [[my Scaffold_service] domain]
     }
 
     # An error of the database: the message in the log (and in dev), not

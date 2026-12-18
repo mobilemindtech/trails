@@ -105,7 +105,13 @@ namespace eval ::trails::mail {
         return -code error -errorcode {TRAILS MAIL} "invalid header $k"
       }
     }
-    deliver $m
+    set t [clock microseconds]
+    set info [dict create to [dict get $m to] subject [dict get $m subject]]
+    if {[catch {deliver $m} err opts]} {
+      ::trails::events::emit mail.failed [dict merge $info [dict create ms [expr {([clock microseconds] - $t) / 1000.0}] error $err]]
+      return -options $opts $err
+    }
+    ::trails::events::emit mail.sent [dict merge $info [dict create ms [expr {([clock microseconds] - $t) / 1000.0}]]]
     return $m
   }
 
@@ -275,9 +281,10 @@ namespace eval ::trails::mail {
     ::trails::di::merged_config $Configs $cls
   }
 
-  # Send by a job: the arguments must be values (ids), not objects
+  # Send by a job: the arguments must be values (ids), not objects. The
+  # mail is written in the locale of now (of the request)
   proc later {mailer method args} {
-    ::trails::jobs::enqueue ::trails::mail::DeliveryJob $mailer $method {*}$args
+    ::trails::jobs::enqueue ::trails::mail::DeliveryJob @locale:[::trails::i18n::current] $mailer $method {*}$args
   }
 
   catch {
@@ -304,6 +311,8 @@ namespace eval ::trails::mail {
         dict set opts -from [dict get $cfg from]
       }
       if {$view ne ""} {
+        # the messages of the locale, as in the pages
+        set model [dict merge [dict create t [::trails::i18n::tree] locale [::trails::i18n::current]] $model]
         set folder mailers/[my folder]
         set html [::trails::views::find /$folder/$view.html]
         set text [::trails::views::find /$folder/$view.txt]
@@ -334,7 +343,14 @@ namespace eval ::trails::mail {
   oo::class create DeliveryJob {
     ::trails::jobs::Job { queue mail retries 5 }
     method perform {mailer method args} {
-      [::trails::di::get $mailer] $method {*}$args
+      set locale [::trails::i18n::current]
+      # the locale of later (jobs of before it have none)
+      if {[regexp {^@locale:(.*)$} $mailer -> locale]} {
+        set args [lassign [list $method {*}$args] mailer method]
+      }
+      ::trails::i18n::with $locale {
+        [::trails::di::get $mailer] $method {*}$args
+      }
     }
   }
 }

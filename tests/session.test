@@ -1,0 +1,133 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+::trails::testing::boot
+namespace import ::trails::testing::*
+
+proc body {r} { string trim [dict get $r body] }
+# the value of the cookie trails_sid of an answer ("" : none; - : expired)
+proc sid_of {r} {
+  foreach {k v} [dict get $r headers] {
+    if {[string equal -nocase $k set-cookie] && [regexp {^trails_sid=([^;]*)(.*)$} $v -> sid rest]} {
+      return [expr {[string match "*Max-Age=0*" $rest] ? "-" : $sid}]
+    }
+  }
+  return ""
+}
+proc with_sid {sid} { list -headers [list cookie "trails_sid=$sid"] }
+
+# A store for each test
+proc use_store {kind args} {
+  ::trails::configs::config set session [dict merge [dict create store $kind] $args]
+  set ::trails::session::Store ""
+}
+
+test session_lazy {who only reads gets no cookie} -setup { use_store memory } -body {
+  list [body [set r [request GET /bag/show]]] [sid_of $r]
+} -result {{} {}}
+
+test session_keeps {data between requests; the cookie once} -setup { use_store memory } -body {
+  set r1 [request GET /bag/add?item=a]
+  set sid [sid_of $r1]
+  set r2 [request GET /bag/add?item=b {*}[with_sid $sid]]
+  set r3 [request GET /bag/show {*}[with_sid $sid]]
+  list [regexp {^[A-Za-z0-9_-]{43}$} $sid] [body $r2] [sid_of $r2] [body $r3] \
+    [string match "*HttpOnly*SameSite=Lax*" [::trails::testing::header $r1 set-cookie]] \
+    [expr {$sid in [tsv::array names trails_session]}]
+} -result {1 a,b {} a,b 1 0}
+
+test session_unknown_id {an id the server did not make is not taken} -setup { use_store memory } -body {
+  set forged [string repeat A 43]
+  set r [request GET /bag/add?item=x {*}[with_sid $forged]]
+  list [expr {[sid_of $r] ne $forged}] [body [request GET /bag/show {*}[with_sid $forged]]]
+} -result {1 {}}
+
+test session_destroy {the data and the cookie} -setup { use_store memory } -body {
+  set sid [sid_of [request GET /bag/add?item=a]]
+  set r [request GET /bag/clear {*}[with_sid $sid]]
+  list [sid_of $r] [body [request GET /bag/show {*}[with_sid $sid]]]
+} -result {- {}}
+
+test session_regenerate {a new id, the same data; the old id ends} -setup { use_store memory } -body {
+  set sid [sid_of [request GET /bag/add?item=a]]
+  set new [sid_of [request GET /bag/rotate {*}[with_sid $sid]]]
+  list [expr {$new ne $sid && $new ne ""}] [body [request GET /bag/show {*}[with_sid $new]]] \
+    [body [request GET /bag/show {*}[with_sid $sid]]]
+} -result {1 a {}}
+
+test session_expires {after ttl without requests} -setup { use_store memory ttl 60 } -body {
+  set sid [sid_of [request GET /bag/add?item=a]]
+  set key [::trails::session::Key $sid]
+  tsv::set trails_session $key [list [expr {[clock seconds] - 1}] {items a}]
+  body [request GET /bag/show {*}[with_sid $sid]]
+} -result {}
+
+test flash {for the next request, once} -setup { use_store memory } -body {
+  set r [request GET /bag/saved?n=1]
+  set sid [sid_of $r]
+  list [dict get $r status] [body [request GET /bag/page {*}[with_sid $sid]]] \
+    [body [request GET /bag/page {*}[with_sid $sid]]] [body [request GET /bag/now]]
+} -result {303 {N=Saved 1} N= {N=right now}}
+
+test flash_kept_until_read {a request that does not show it leaves it} -setup { use_store memory } -body {
+  set sid [sid_of [request GET /bag/saved?n=2]]
+  request GET /bag/add?item=z {*}[with_sid $sid]
+  list [body [request GET /bag/show {*}[with_sid $sid]]] [body [request GET /bag/page {*}[with_sid $sid]]] \
+    [body [request GET /bag/page {*}[with_sid $sid]]]
+} -result {z {N=Saved 2} N=}
+
+test session_outside_request {} -body {
+  catch {::trails::session::set x 1} err opts
+  list [dict get $opts -errorcode] [::trails::session::get x none] [::trails::session::flashes]
+} -result {{TRAILS SESSION} none {}}
+
+test session_store_none {} -setup { use_store none } -body {
+  list [dict get [request GET /bag/add?item=a] status] [sid_of [request GET /bag/show]]
+} -cleanup { use_store memory } -result {500 {}}
+
+test session_database {the table; only the hash of the id} -setup {
+  ::trails::testing::reset_database
+  use_store database
+} -body {
+  set sid [sid_of [request GET /bag/add?item=a]]
+  request GET /bag/add?item=b {*}[with_sid $sid]
+  set rows [$::tcldb::ds select {select id_, data_ from trails_session}]
+  set after [body [request GET /bag/show {*}[with_sid $sid]]]
+  request GET /bag/clear {*}[with_sid $sid]
+  list [llength $rows] [regexp {^[0-9a-f]{64}$} [lindex $rows 0 0]] [expr {[lindex $rows 0 0] ne $sid}] \
+    [lindex $rows 0 1] $after [$::tcldb::ds select_one {select count(*) from trails_session}]
+} -cleanup { use_store memory } -result {1 1 1 {items {a b}} a,b 0}
+
+# Redis: a server of this test, in a free port
+testConstraint redis [expr {[auto_execok redis-server] ne ""}]
+proc free_port {} {
+  set s [socket -server {apply {{c a p} {close $c}}} -myaddr 127.0.0.1 0]
+  set p [lindex [fconfigure $s -sockname] 2]
+  close $s
+  return $p
+}
+
+test session_redis {GETEX/SET EX; the client by itself} -constraints redis -setup {
+  set port [free_port]
+  set pid [exec redis-server --port $port --bind 127.0.0.1 --save "" --appendonly no --requirepass pw > /dev/null 2>@1 &]
+  set conn [::trails::redis::connect host 127.0.0.1 port $port password pw]
+  for {set i 0} {$i < 50 && [catch {::trails::redis::call $conn PING}]} {incr i} { after 100 }
+  use_store redis redis [dict create host 127.0.0.1 port $port password pw prefix t:]
+} -body {
+  set sid [sid_of [request GET /bag/add?item=a]]
+  request GET /bag/add?item=b {*}[with_sid $sid]
+  set keys [::trails::redis::call $conn KEYS t:*]
+  set ttl [::trails::redis::call $conn TTL [lindex $keys 0]]
+  set shown [body [request GET /bag/show {*}[with_sid $sid]]]
+  request GET /bag/clear {*}[with_sid $sid]
+  list [llength $keys] [regexp {^t:[0-9a-f]{64}$} [lindex $keys 0]] [expr {$ttl > 600000}] $shown \
+    [::trails::redis::call $conn KEYS t:*] [catch {::trails::redis::call $conn NOPE} e] $e \
+    [::trails::redis::call $conn SET u "olá ✓"] [::trails::redis::call $conn GET u] \
+    [::trails::redis::call $conn GET nothing]
+} -cleanup {
+  use_store memory
+  ::trails::redis::close_all
+  catch {exec kill $pid}
+} -result {1 1 1 a,b {} 1 {redis: ERR unknown command 'NOPE', with args beginning with: } OK {olá ✓} {}}
+
+cleanupTests

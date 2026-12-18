@@ -1,0 +1,16 @@
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+
+test index_page {the start page} -body {
+  set r [request GET /]
+  list [dict get $r status] [string match "*@@TITLE@@*" [dict get $r body]]
+} -result {200 1}
+
+test index_page_pt {the language by ?lang=} -body {
+  string match "*Bem-vindo*" [dict get [request GET /?lang=pt-BR] body]
+} -result 1
+
+test not_found {} -body {
+  dict get [request GET /nothing/here] status
+} -result 404
+
+cleanupTests

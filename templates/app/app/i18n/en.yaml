@@ -1,0 +1,12 @@
+welcome:
+  title: "Welcome to @@TITLE@@"
+  lead: "Your Trails application is running."
+  next: "Next steps"
+  edit: "Change this page:"
+  scaffold: "Make a model with its pages and its table:"
+  test: "Run the tests:"
+  routes: "See the routes:"
+errors:
+  not_found: "This page does not exist."
+  other: "Something went wrong."
+  home: "Back to the start"

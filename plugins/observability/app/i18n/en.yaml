@@ -1,0 +1,18 @@
+observability:
+  title: Observability
+  rps: requests/s
+  requests: requests
+  errors: errors (5xx)
+  inflight: in flight
+  sql: SQL queries
+  mails: mails
+  memory: memory
+  uptime: up for
+  routes: Routes
+  route: Route
+  count: Requests
+  rate: Rate
+  jobs: Jobs
+  done: Done
+  failed: Failed
+  note: The numbers are of this process, since it started. The percentiles are the upper bound of a bucket of the histogram.

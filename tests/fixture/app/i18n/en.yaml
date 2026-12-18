@@ -1,0 +1,9 @@
+hello: Hello, {name}
+status:
+  paid: Paid
+items:
+  one: "{count} item"
+  other: "{count} items"
+only_en: English only
+labels:
+  stars: the stars

@@ -1,0 +1,226 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+::trails::testing::boot
+namespace import ::trails::testing::*
+
+# The fake API: a queue of answers {status headers body}; the requests go to
+# ::sent {url headers body}
+proc sse {args} {
+  set out ""
+  foreach e $args { append out "event: [dict get [json::json2dict $e] type]\ndata: $e\n\n" }
+  return $out
+}
+proc text_answer {text {stop end_turn}} {
+  set parts [list {{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":1}}}} \
+    {{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}]
+  foreach piece $text {
+    lappend parts "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":[json::write string $piece]}}"
+  }
+  lappend parts {{"type":"content_block_stop","index":0}} \
+    "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"$stop\"},\"usage\":{\"output_tokens\":5}}" \
+    {{"type":"message_stop"}}
+  list 200 {} [sse {*}$parts]
+}
+proc fake {url headers body ondata} {
+  lappend ::sent [list $url $headers $body]
+  set ::queue [lassign $::queue r]
+  lassign $r status hs text
+  if {$status == 200} {
+    # in pieces, cut anywhere
+    set bytes [encoding convertto utf-8 $text]
+    for {set i 0} {$i < [string length $bytes]} {incr i 7} {
+      {*}$ondata [string range $bytes $i $i+6]
+    }
+  }
+  list $status $hs $text
+}
+proc setup_fake {args} {
+  set ::sent {}
+  set ::queue $args
+  set ::trails::ai::Transport fake
+}
+proc req_json {n} { json::json2dict [lindex $::sent $n 2] }
+
+test ai_ask_text {the text; the request: model, stream, fallbacks, headers} -setup {
+  setup_fake [text_answer {"Olá, " "mundo" " ✓"}]
+} -body {
+  set got {}
+  set r [::trails::ai::ask "Diga oi" -system "Seja breve" -on_text {apply {{t} { lappend ::got $t }}}]
+  set q [req_json 0]
+  set h [lindex $::sent 0 1]
+  list $r [llength $got] [lindex $::sent 0 0] [dict get $q model] [dict get $q stream] [dict get $q fallbacks] \
+    [dict get $q system] [dict get $q messages] [dict get $q cache_control] \
+    [dict get $h x-api-key] [dict get $h anthropic-version] [dict get $h anthropic-beta]
+} -cleanup {
+  set ::trails::ai::Transport ""
+} -result {{Olá, mundo ✓} 3 https://api.anthropic.com/v1/messages claude-opus-5-5 true default {Seja breve} {{role user content {Diga oi}}} {type ephemeral} test-key 2026-10-21 server-side-fallback-2026-07-01}
+
+test ai_no_fallbacks_other_model {haiku: no fallbacks} -setup {
+  setup_fake [text_answer ok]
+} -body {
+  ::trails::ai::ask x -model claude-haiku-5-5 -effort low
+  set q [req_json 0]
+  list [dict exists $q fallbacks] [dict exists [lindex $::sent 0 1] anthropic-beta] [dict get $q output_config]
+} -cleanup {
+  set ::trails::ai::Transport ""
+} -result {0 0 {effort low}}
+
+test ai_tools {the loop: the tool runs; its input goes back as it came} -setup {
+  ::trails::ai::tool stock -description "Units in stock" \
+    -schema {{"type":"object","properties":{"sku":{"type":"string"}},"required":["sku"]}} \
+    -command {apply {{in} { lappend ::called $in; return 7 }}}
+  set ::called {}
+  setup_fake [list 200 {} [sse \
+      {{"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":20}}}} \
+      {{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}} \
+      {{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIG=="}}} \
+      {{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"stock","input":{}}}} \
+      {{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\u007b\"sku\": \"00"}}} \
+      {{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"42\"\u007d"}}} \
+      {{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":30}}}]] \
+    [text_answer {"Há 7."}]
+} -body {
+  set r [::trails::ai::ask "Tem caneca?" -tools stock -full 1]
+  set second [lindex $::sent 1 2]
+  list [dict get $r text] $::called [dict get $r usage output_tokens] [llength [dict get $r messages]] \
+    [string match {*"input":{"sku": "0042"}*} $second] \
+    [string match {*{"type":"thinking","thinking":"","signature":"SIG=="}*} [string map {" " ""} $second]] \
+    [string match {*"tool_use_id":"toolu_1","content":"7"*} [string map {" " ""} $second]] \
+    [dict get [lindex [dict get [req_json 0] tools] 0] eager_input_streaming]
+} -cleanup {
+  set ::trails::ai::Transport ""
+  dict unset ::trails::ai::Tools stock
+} -result {{Há 7.} {{sku 0042}} 35 4 1 1 1 true}
+
+test ai_tool_error {an error of the tool goes to Claude} -setup {
+  ::trails::ai::tool boom -command {apply {{in} { error "no stock table" }}}
+  setup_fake [list 200 {} [sse \
+      {{"type":"message_start","message":{"model":"m","usage":{}}}} \
+      {{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"boom","input":{}}}} \
+      {{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{}}}]] \
+    [text_answer ok]
+} -body {
+  ::trails::ai::ask x -tools boom
+  string match {*"is_error":true*} [string map {" " ""} [lindex $::sent 1 2]]
+} -cleanup {
+  set ::trails::ai::Transport ""
+  dict unset ::trails::ai::Tools boom
+} -result 1
+
+test ai_retry {529: again (retry-after); 400: an error at once} -setup {
+  setup_fake {529 {retry-after 0} {{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}}} \
+    [text_answer ok] \
+    {400 {} {{"type":"error","error":{"type":"invalid_request_error","message":"bad max_tokens"}}}}
+} -body {
+  set a [::trails::ai::ask x]
+  catch {::trails::ai::ask x} err opts
+  list $a [llength $::sent] [dict get $opts -errorcode] $err
+} -cleanup {
+  set ::trails::ai::Transport ""
+} -result {ok 3 {TRAILS AI invalid_request_error} {ai: 400 invalid_request_error: bad max_tokens}}
+
+test ai_retry_gives_up {} -setup {
+  setup_fake {503 {retry-after 0} {}} {503 {retry-after 0} {}}
+} -body {
+  catch {::trails::ai::ask x} err opts
+  list [llength $::sent] [dict get $opts -errorcode]
+} -cleanup {
+  set ::trails::ai::Transport ""
+} -result {2 {TRAILS AI http_503}}
+
+test ai_refusal {} -setup {
+  setup_fake [list 200 {} [sse \
+      {{"type":"message_start","message":{"model":"m","usage":{}}}} \
+      {{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber"}},"usage":{}}}]]
+} -body {
+  catch {::trails::ai::ask x} err opts
+  dict get $opts -errorcode
+} -cleanup {
+  set ::trails::ai::Transport ""
+} -result {TRAILS AI REFUSAL cyber}
+
+test ai_schema {structured output: a dict} -setup {
+  setup_fake [text_answer {"{\"name\": \"Caneca\", " "\"price\": 39.9}"}]
+} -body {
+  set r [::trails::ai::ask "extraia" -schema {{"type":"object","properties":{"name":{"type":"string"},"price":{"type":"number"}}}}]
+  list $r [dict get [req_json 0] output_config format type]
+} -cleanup {
+  set ::trails::ai::Transport ""
+} -result {{name Caneca price 39.9} json_schema}
+
+test ai_no_credentials {} -setup {
+  ::trails::configs::config set plugins ai api_key ""
+  set saved [array get ::env ANTHROPIC_*]
+  foreach k [array names ::env ANTHROPIC_*] { unset ::env($k) }
+} -body {
+  catch {::trails::ai::ask x} err opts
+  dict get $opts -errorcode
+} -cleanup {
+  ::trails::configs::config set plugins ai api_key test-key
+  array set ::env $saved
+} -result {TRAILS AI CONFIG}
+
+set ::rawj "{\"index\":0, \"content_block\" : {\"a\":\[1,\"\x7d\\\"x\"\],\"b\":true}, \"z\":1}"
+test ai_raw_field {the text of a value, as it is} -body {
+  list [::trails::ai::RawField $::rawj content_block] \
+    [::trails::ai::RawField {{"a":"x"}} nope]
+} -result [list "{\"a\":\[1,\"\x7d\\\"x\"\],\"b\":true}" null]
+
+test ai_console_code {the models in the system prompt; no fences} -setup {
+  setup_fake [text_answer {"```tcl\n" "::domain::Note count\n" "```"}]
+} -body {
+  set code [::trails::ai::console_code "quantas notas?"]
+  list $code [string match "*::domain::Note: id (*" [dict get [req_json 0] system]]
+} -cleanup {
+  set ::trails::ai::Transport ""
+} -result {{::domain::Note count} 1}
+
+# The real HTTP client (http + progress), with a server here: chunked SSE
+proc serve {chan addr port} {
+  fconfigure $chan -translation binary -blocking 0
+  fileevent $chan readable [list readreq $chan]
+}
+proc readreq {chan} {
+  append ::reqbuf($chan) [read $chan]
+  if {![regexp {content-length: (\d+)} [string tolower $::reqbuf($chan)] -> len]} { return }
+  set i [string first "\r\n\r\n" $::reqbuf($chan)]
+  if {$i < 0 || [string length $::reqbuf($chan)] < $i + 4 + $len} { return }
+  set ::got_req $::reqbuf($chan)
+  fileevent $chan readable {}
+  puts -nonewline $chan "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+  set body [encoding convertto utf-8 [lindex [text_answer {"pelo " "fio ✓"}] 2]]
+  foreach piece [list [string range $body 0 40] [string range $body 41 end]] {
+    puts -nonewline $chan [format %x [string length $piece]]\r\n$piece\r\n
+  }
+  puts -nonewline $chan "0\r\n\r\n"
+  close $chan
+}
+
+test ai_http {the request goes by http; the stream comes in chunks} -setup {
+  set srv [socket -server serve -myaddr 127.0.0.1 0]
+  set port [lindex [fconfigure $srv -sockname] 2]
+  ::trails::configs::config set plugins ai base_url http://127.0.0.1:$port
+} -body {
+  set parts {}
+  set r [::trails::ai::ask "oi" -on_text {apply {{t} { lappend ::parts $t }}}]
+  list $r $parts [string match "POST /v1/messages HTTP/1.1*" $::got_req] \
+    [string match "*x-api-key: test-key*" [string tolower $::got_req]]
+} -cleanup {
+  close $srv
+  ::trails::configs::config set plugins ai base_url https://api.anthropic.com
+} -result {{pelo fio ✓} {{pelo } {fio ✓}} 1 1}
+
+test ai_metrics {the tokens in the metrics of observability} -setup {
+  ::trails::plugins::observability::reset
+  setup_fake [text_answer ok]
+} -body {
+  ::trails::ai::ask x
+  set m [::trails::plugins::observability::metrics]
+  list [regexp {trails_ai_requests_total\{model="claude-opus-5-5",result="ok"\} 1} $m] \
+    [regexp {trails_ai_tokens_total\{model="claude-opus-5-5",kind="output"\} 5} $m]
+} -cleanup {
+  set ::trails::ai::Transport ""
+} -result {1 1}
+
+cleanupTests

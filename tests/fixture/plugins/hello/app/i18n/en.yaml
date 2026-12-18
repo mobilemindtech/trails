@@ -1,0 +1,4 @@
+hello_plugin:
+  hi: Hi from the plugin
+status:
+  paid: Paid by the plugin

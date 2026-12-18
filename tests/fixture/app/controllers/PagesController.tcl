@@ -23,6 +23,10 @@ namespace eval ::controllers {
     method page {req} { my render -model {name <b>ana</b>} }
     method other_view {req} { my render -view /shared -model {v 1} }
     method tpl {req} { my render -tpl-text {T={{x}}} -model {x 7} }
+    method i18n {req} {
+      my render -tpl-text {{{t.status.paid}}|{{locale}}|{{n|number:"2"}}|{{st|t:"status."}}|{{when|date}}} \
+        -model [dict create n 1234.5 st paid when 0 hi [my t hello name Ana]]
+    }
     method form {req} { my render -tpl-text {<form>{{csrf_field|safe}}</form>|{{csrf_token}}} -model {} }
     method data {req} { my json {n 1 s 01} {n int s str} }
     method boom {req} { error kaboom }

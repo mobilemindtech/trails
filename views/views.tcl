@@ -18,13 +18,16 @@ namespace eval ::trails::views {
     if {[file extension $name] eq ""} {
       append name .html
     }
-    set root [root]
-    if {[string match /* $name]} {
-      set candidates [list $root$name]
-    } elseif {$folder ne ""} {
-      set candidates [list $root/$folder/$name $root/$name]
-    } else {
-      set candidates [list $root/$name]
+    # the views of the application, then those of the plugins
+    set candidates {}
+    foreach root [list [root] {*}[::trails::plugins::dirs views]] {
+      if {[string match /* $name]} {
+        lappend candidates $root$name
+      } elseif {$folder ne ""} {
+        lappend candidates $root/$folder/$name $root/$name
+      } else {
+        lappend candidates $root/$name
+      }
     }
     foreach f $candidates {
       if {[file isfile $f]} {

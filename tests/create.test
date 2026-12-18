@@ -1,0 +1,53 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+
+set ::tmp [file join [::tcltest::temporaryDirectory] create-[pid]]
+file delete -force $::tmp
+file mkdir $::tmp
+
+# Run a command of the application made here, with the packages of the tests
+proc app_cmd {dir args} {
+  # at the start of auto_path: the search reads it from its end, the last
+  # one found wins (copies of the same version in the system lose)
+  set paths {}
+  if {[info exists ::env(TCLLIBPATH)]} { lappend paths {*}$::env(TCLLIBPATH) }
+  lappend paths [file dirname $::trails::home]
+  set fd [open [file join $dir deps.tcl] w]
+  puts $fd "set ::auto_path \[concat [list $paths] \$::auto_path\]"
+  close $fd
+  set old [pwd]
+  cd $dir
+  try {
+    set rc [catch {exec [info nameofexecutable] app.tcl {*}$args 2>@1} out]
+  } finally {
+    cd $old
+  }
+  list $rc $out
+}
+
+test create_app {the files; the placeholders replaced} -body {
+  set dir [::trails::create::app my-shop -dir $::tmp -quiet 1]
+  set yaml [read [set fd [open $dir/app/conf/application.yaml]]][close $fd]
+  set en [read [set fd [open $dir/app/i18n/en.yaml]]][close $fd]
+  list [file tail $dir] [file executable $dir/app.tcl] [file exists $dir/.gitignore] \
+    [file isdirectory $dir/app/migrations] [file exists $dir/app/views/index/index.html] \
+    [regexp {secret: \$\{AUTH_SECRET:-dev-[0-9a-f]{48}\}} $yaml] [string match "*Welcome to My Shop*" $en] \
+    [string first @@ $yaml$en]
+} -result {my-shop 1 1 1 1 1 1 -1}
+
+test create_refuses {a bad name; a folder with files} -body {
+  list [catch {::trails::create::app 1abc -dir $::tmp} e1] $e1 \
+    [catch {::trails::create::app my-shop -dir $::tmp} e2] [string match "*not empty*" $e2]
+} -result {1 {bad name "1abc": letters, digits, _ and -, starting with a letter} 1 1}
+
+test create_app_runs {its tests pass; and with a scaffold} -constraints {notRoot} -body {
+  set dir $::tmp/my-shop
+  lassign [app_cmd $dir test] rc1 out1
+  lassign [app_cmd $dir generate scaffold Post title:string body:text] rc2 out2
+  lassign [app_cmd $dir test] rc3 out3
+  list $rc1 [regexp {all:\s+Total\s+3\s+Passed\s+3} $out1] $rc2 $rc3 [regexp {Failed\s+0} $out3]
+} -result {0 1 0 0 1}
+
+file delete -force $::tmp
+cleanupTests

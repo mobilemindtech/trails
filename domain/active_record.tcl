@@ -10,6 +10,9 @@ package require sjson
 #       id   {{id_ int key}    {json id int}}
 #       name {{name_ string}   {json name string}}
 #     }
+#     validate {
+#       name {required {max_length 120}}   ;# see validation/validation.tcl
+#     }
 #   }
 # }
 #
@@ -22,6 +25,11 @@ namespace eval ::trails::domain {
   namespace export ActiveRecord
 
   proc ActiveRecord {cfg} {
+    # the rules are of trails, not of tcldb
+    if {[dict exists $cfg validate]} {
+      ::trails::validation::declare [uplevel 1 self] [dict get $cfg validate]
+      dict unset cfg validate
+    }
     # DBRecord changes the class it is called in: run it there
     uplevel 1 [list ::tcldb::record::DBRecord $cfg]
   }
@@ -89,13 +97,74 @@ namespace eval ::trails::domain {
     return $d
   }
 
-  # A value for a field: booleans (true, on, yes... of JSON and forms)
-  # become 1 or 0, so that queries as {active = 1} find them
+  # A value for a field, of a form or of JSON, in the type of the field:
+  # booleans (true, on, yes...) 1 or 0; numbers without spaces ("59,90"
+  # is 59.90; "007" is 7); a datetime-local 2026-01-31T10:00 is
+  # 2026-01-31 10:00:00. A value that is not of the type stays as it came,
+  # for the validation to tell (and the form to show it again)
   proc normalize {cls field value} {
-    if {[field_type $cls $field] in {bool boolean} && [string is boolean -strict $value]} {
-      return [expr {[string is true -strict $value] ? 1 : 0}]
+    switch -- [string tolower [field_type $cls $field]] {
+      bool - boolean {
+        if {[string is boolean -strict $value]} {
+          return [expr {[string is true -strict $value] ? 1 : 0}]
+        }
+      }
+      int - integer - long {
+        set v [string trim $value]
+        if {[regexp {^([+-]?)0*([0-9]+)$} $v -> sign digits]} {
+          return [expr {$sign eq "-" && $digits ne "0" ? "-$digits" : $digits}]
+        }
+        return $v
+      }
+      double - float - number - numeric - decimal {
+        set v [string trim $value]
+        if {[regexp {^[+-]?[0-9]*,[0-9]+$} $v]} { set v [string map {, .} $v] }
+        return $v
+      }
+      date { return [string trim $value] }
+      datetime - timestamp {
+        set v [string trim $value]
+        if {[regexp {^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2})(:[0-9]{2})?$} $v -> d hm s]} {
+          return "$d $hm[expr {$s eq "" ? ":00" : $s}]"
+        }
+        return $v
+      }
     }
     return $value
+  }
+
+  # The values of a form or of JSON for a model: the fields of permit (or
+  # every field but the key), in their types (see normalize). Strings are
+  # trimmed, but text fields. checkboxes: a bool field of permit that is
+  # not in values is 0 (an HTML form does not send a checkbox unchecked)
+  proc bind {cls values args} {
+    set o [dict merge {-permit {} -checkboxes 0 -with_key 0} $args]
+    set key [key $cls]
+    set all [fields $cls]
+    set permit [dict get $o -permit]
+    if {![llength $permit]} {
+      set permit [lsearch -all -inline -not -exact $all $key]
+      if {[dict get $o -with_key]} { lappend permit $key }
+    }
+    set d [dict create]
+    foreach f $permit {
+      if {$f ni $all} {
+        return -code error -errorcode {TRAILS BIND} "$cls has no field $f"
+      }
+      set type [string tolower [field_type $cls $f]]
+      if {[dict exists $values $f]} {
+        set v [dict get $values $f]
+        if {$type in {string str}} {
+          set v [string trim $v]
+        } elseif {$type ne "text"} {
+          set v [normalize $cls $f $v]
+        }
+        dict set d $f $v
+      } elseif {$type in {bool boolean} && [dict get $o -checkboxes]} {
+        dict set d $f 0
+      }
+    }
+    return $d
   }
 
   # JSON of an entity, with the json definitions of its fields

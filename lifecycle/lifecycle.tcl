@@ -110,3 +110,49 @@ namespace eval ::trails {
   }
   namespace export on
 }
+
+# Events: what happened (a job done, a mail sent), for whoever wants to know
+# (metrics, logs, the application). The subscribers are of the interpreter
+# (each worker has its own); an error in one goes to the log.
+#
+#   ::trails::events::on job.done {apply {{data} { ... }}}
+#   ::trails::events::emit job.done [dict create job ::jobs::Clean ms 12]
+#
+# The events of trails:
+#   job.done    {job ms}          job.failed {job ms error}
+#   mail.sent   {to subject ms}   mail.failed {to subject ms error}
+namespace eval ::trails::events {
+
+  variable Subs {}
+  variable log [logger::init ::trails::events]
+
+  namespace export on emit off
+
+  # (the same command twice is one subscription)
+  proc on {event cmd} {
+    variable Subs
+    if {$cmd ni [dict getdef $Subs $event {}]} {
+      dict lappend Subs $event $cmd
+    }
+    return
+  }
+
+  proc off {event cmd} {
+    variable Subs
+    if {[dict exists $Subs $event]} {
+      dict set Subs $event [lsearch -all -inline -not -exact [dict get $Subs $event] $cmd]
+    }
+    return
+  }
+
+  proc emit {event data} {
+    variable Subs
+    if {![dict exists $Subs $event]} { return }
+    foreach cmd [dict get $Subs $event] {
+      if {[catch {{*}$cmd $data} err]} {
+        variable log
+        ${log}::warn "event $event, $cmd: $err"
+      }
+    }
+  }
+}

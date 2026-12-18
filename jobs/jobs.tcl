@@ -165,13 +165,18 @@ namespace eval ::trails::jobs {
 
   # Run a job now, in this interpreter
   proc perform {cls jargs} {
+    set t [clock microseconds]
     set job [$cls new]
     try {
       ::trails::di::inject $job [dict getdef [config_of $cls] inject {}]
       $job perform {*}$jargs
+    } on error {err opts} {
+      ::trails::events::emit job.failed [dict create job $cls ms [expr {([clock microseconds] - $t) / 1000.0}] error $err]
+      return -options $opts $err
     } finally {
       $job destroy
     }
+    ::trails::events::emit job.done [dict create job $cls ms [expr {([clock microseconds] - $t) / 1000.0}]]
   }
 
   # ---- the workers

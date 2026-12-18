@@ -1,0 +1,144 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+::trails::testing::boot
+namespace import ::trails::testing::*
+
+proc st {resp} { dict get $resp status }
+proc check {values rules} { ::trails::validation::check $values $rules }
+
+test rules_basic {one message for each field; empty values pass but required} -body {
+  check {name "" email a@b age 17 nick "" bio xyzw} {
+    name  {required}
+    email {required email}
+    age   {int {min 18}}
+    nick  {{min_length 3}}
+    bio   {{length 1 3} {format {^[a-z]+$}}}
+  }
+} -result {name {name is required} email {email is not a valid e-mail address} age {age must be at least 18} bio {bio must have from 1 to 3 characters}}
+
+test rules_types {} -body {
+  check {a 1.5 b 0x10 c 12 d 2026-02-30 e 2026-02-28 f {2026-02-28 23:59} g {2026-02-28 24:00} h maybe i 1e3 j Inf} {
+    a int b int c int d date e date f datetime g datetime h bool i number j number
+  }
+} -result {a {a must be a whole number} b {b must be a whole number} d {d must be a date (YYYY-MM-DD)} g {g must be a date and time} h {h must be yes or no} j {j must be a number}}
+
+test rules_more {in, confirm, accepted, url, check, labels and messages} -body {
+  check {size XL pw abc pw2 abd terms "" site ftp://x even 3 first_name ""} {
+    size       {{in {S M L}}}
+    pw2        {{confirm pw -message "as senhas não conferem"}}
+    terms      {accepted}
+    site       {url}
+    even       {{check {apply {{v values} { expr {$v % 2 == 0} }}}}}
+    first_name {required {label nome}}
+  }
+} -result {size {size must be one of: S, M, L} pw2 {as senhas não conferem} terms {terms must be accepted} site {site is not a valid URL} even {even is not valid} first_name {nome is required}}
+
+test rules_valid {} -body {
+  check {email ana@x.com site https://x.com/a?b=1 size M n -3 r 2.50} {
+    email {required email} site url size {{in {S M L}}} n {int {min -5} {max 0}} r {number {max 2.5}}
+  }
+} -result {}
+
+test rules_config_messages {validation.messages and validation.labels of the yaml} -setup {
+  ::trails::configs::config set validation [dict create messages {required "informe {label}"} labels {email e-mail}]
+} -body {
+  check {email ""} {email required}
+} -cleanup {
+  ::trails::configs::config set validation {}
+} -result {email {informe e-mail}}
+
+test rules_register {} -setup {
+  ::trails::validation::register even {apply {{v args} { expr {$v % 2 == 0} }}} "{label} must be even"
+} -body {
+  list [check {n 3} {n even}] [catch {check {n 3} {n odd}} e] $e \
+    [catch {::trails::validation::assert {n 3} {n even}} e opts] [lrange [dict get $opts -errorcode] 0 1]
+} -result {{n {n must be even}} 1 {unknown validation rule "odd"} 1 {TRAILS VALIDATION}}
+
+test bind_types {} -body {
+  ::trails::domain::bind ::domain::Note {id 9 title "  Hello  " stars " 007 " done on other x}
+} -result {title Hello stars 7 done 1}
+
+test bind_raw_when_not_the_type {kept as it came, for the validation and the form} -body {
+  ::trails::domain::bind ::domain::Note {title a stars abc done talvez}
+} -result {title a stars abc done talvez}
+
+test bind_permit_and_checkboxes {} -body {
+  list [::trails::domain::bind ::domain::Note {title a stars 2} -permit {title done} -checkboxes 1] \
+    [::trails::domain::bind ::domain::Note {title a} -permit {title done}] \
+    [catch {::trails::domain::bind ::domain::Note {} -permit {secret}}]
+} -result {{title a done 0} {title a} 1}
+
+test bind_numbers_and_dates {} -setup {
+  oo::class create ::domain::Ev {
+    ::trails::domain::ActiveRecord {
+      table_name ev
+      fields { id {{id_ int key}} price {{price_ double}} at {{at_ datetime}} n {{n_ int}} }
+    }
+  }
+} -body {
+  ::trails::domain::bind ::domain::Ev {price 59,90 at 2026-01-31T10:00 n -0}
+} -cleanup {
+  ::domain::Ev destroy
+} -result {price 59.90 at {2026-01-31 10:00:00} n 0}
+
+test service_types_rules_and_validate {the errors of all three, together} -setup {
+  reset_database
+} -body {
+  set s [::trails::di::get NoteService]
+  catch {$s create {title "" stars abc}} err opts
+  lindex [dict get $opts -errorcode] 2
+} -result {title {title is required} stars {the stars must be a whole number}}
+
+test service_rules {} -setup {
+  reset_database
+} -body {
+  set s [::trails::di::get NoteService]
+  [$s create {title Ana stars 1}] destroy
+  set e1 [catch {$s create {title ANA stars 11}} err opts]
+  set errs [lindex [dict get $opts -errorcode] 2]
+  # unique leaves the entity itself out
+  set n [$s update 1 {title ana stars 5}]
+  list $e1 $errs [$n prop title] [$n prop stars]
+} -cleanup {
+  catch {$n destroy}
+} -result {1 {title {title is already taken} stars {the stars: 10 at most}} ana 5}
+
+test scaffold_shows_the_errors {422 with what was typed} -setup {
+  reset_database
+} -body {
+  set r [request POST /note -form {title x stars muitas}]
+  list [st $r] [string match "*x*<the stars must be a whole number>*" [dict get $r body]] \
+    [dict get [request POST /note -json {{"title": "y", "stars": 3}}] status] \
+    [$::tcldb::ds select {select title_, stars_, done_ from note}]
+} -result {422 1 201 {{y 3 {}}}}
+
+test scaffold_checkbox_off {an unchecked box is 0} -setup {
+  reset_database
+  request POST /note -form {title a stars 1 done on}
+} -body {
+  request POST /note/1 -form {_method PUT title a stars 1}
+  $::tcldb::ds select_one {select done_ from note}
+} -result 0
+
+test declare_checks_the_rules {} -body {
+  catch {oo::class create ::domain::Bad {
+    ::trails::domain::ActiveRecord { table_name bad fields { id {{id_ int key}} } validate { id {nope} } }
+  }} e
+  set e
+} -cleanup {
+  catch {::domain::Bad destroy}
+} -result {unknown validation rule "nope"}
+
+test rules_of_unknown_field {} -setup {
+  oo::class create ::domain::Typo {
+    ::trails::domain::ActiveRecord { table_name typo fields { id {{id_ int key}} name {{name_ string}} } validate { nmae required } }
+  }
+} -body {
+  catch {::trails::validation::rules_of ::domain::Typo} e
+  set e
+} -cleanup {
+  ::domain::Typo destroy
+} -result {::domain::Typo validate: no field nmae}
+
+cleanupTests

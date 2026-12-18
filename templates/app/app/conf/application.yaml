@@ -1,0 +1,82 @@
+---
+# @@NAME@@. Values can use environment variables: ${NAME} or ${NAME:-default}
+
+app:
+  name: @@TITLE@@
+
+log:
+  level: info              # debug, info, notice, warn, error
+
+web:
+  server:
+    port: ${PORT:-3000}
+    workers: ${WORKERS:-2}
+    hostname: ${HOST:-localhost}
+
+  template:
+    views: ./app/views
+    errors:
+      - {status: 404, template: 404.html}
+      - {status: '*', template: error.html}
+
+  public:
+    assets:
+      - ./app/assets
+    extensions: .css,.js,.png,.jpg,.webp,.gif,.ico,.woff,.woff2,.map
+
+  # middlewares of tfast (::tfast::middleware)
+  middlewares:
+    - request_id
+    - "security_headers csp {default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'}"
+    - origin_check
+    - etag
+
+i18n:
+  default: en
+  locales: [en, pt-BR]
+
+datasource:
+  migrations: ./app/migrations
+  dev:
+    driver: sqlite3
+    database: ./data/dev.db
+    pool_size: 4
+    auto_migrate: true
+  test:
+    driver: sqlite3
+    database: ':memory:'
+    pool_size: 1
+  prod:
+    driver: ${DB_DRIVER:-sqlite3}
+    database: ${DB_NAME:-./data/prod.db}
+    host: ${DB_HOST:-localhost}
+    user: ${DB_USER}
+    password: ${DB_PASSWORD}
+    pool_size: 10
+
+mail:
+  from: "@@TITLE@@ <noreply@example.com>"
+  # log in dev (the messages go to the log), test in the tests; smtp in prod
+  smtp:
+    host: ${SMTP_HOST:-localhost}
+    port: ${SMTP_PORT:-587}
+    user: ${SMTP_USER}
+    password: ${SMTP_PASSWORD}
+
+# The session of the visitors (data between requests, the flash messages):
+# memory (one process), database or redis
+session:
+  store: ${SESSION_STORE:-memory}
+  #redis: {host: localhost, port: 6379}
+
+# Users, sessions and roles: ./app.tcl generate auth, then enabled: true
+auth:
+  enabled: false
+  # signs the sessions (and the CSRF tokens); in prod AUTH_SECRET is required
+  secret: ${AUTH_SECRET:-@@SECRET@@}
+
+# Plugins of trails (or of ./plugins)
+#plugins:
+#  console: {}              # Tcl in the server, at /console (dev)
+#  observability: {}        # /metrics, /health, /ready
+#  ai: {}                   # Claude: ::trails::ai::ask (ANTHROPIC_API_KEY)

@@ -1,40 +1,56 @@
 # Trails: Tcl on Rails
 
-Trails é um framework web MVC para Tcl 9, no estilo do Rails: convenções no
-lugar de configuração, gerador de código e uma aplicação que sobe com um
-comando.
+Trails is an MVC web framework for Tcl 9, in the style of Rails: conventions
+instead of configuration, a code generator and an application that starts
+with one command.
 
-**Documentação completa: [mobilemindtech.github.io/trails](https://mobilemindtech.github.io/trails/)**
+**Full documentation: [mobilemindtech.github.io/trails](https://mobilemindtech.github.io/trails/)**
 
-- controllers TclOO com rotas a partir dos nomes, e CRUD completo com `scaffold`;
-- models com consultas, relações, transações e JSON; migrations em SQL;
-- services com validação e injeção de dependências;
-- views em templates ou em HTML escrito em Tcl;
-- autenticação no banco, papéis por rota ou ação, segundo fator (TOTP);
-- e-mails com templates, jobs em segundo plano, websockets;
-- hooks de inicialização e encerramento, parada limpa com SIGTERM;
-- testes que fazem requisições sem servidor.
+- TclOO controllers with routes derived from their names, and a full CRUD with `scaffold`;
+- models with queries, relations, transactions and JSON; migrations in SQL;
+- services with validation and dependency injection;
+- views in templates or in HTML written in Tcl;
+- authentication in the database, roles per route or action, second factor (TOTP);
+- emails with templates, background jobs, websockets;
+- internationalization (messages, plurals, numbers and dates per locale);
+- plugins: a console, observability (metrics, health) and AI;
+- startup and shutdown hooks, clean stop on SIGTERM;
+- tests that make requests without a server.
 
-Roda sobre o [tfast](https://github.com/mobilemindtech/tfast) (servidor
-HTTP com threads), o [tcldb](https://github.com/mobilemindtech/tcldb)
-(SQLite, MySQL, PostgreSQL), o [sjson](https://github.com/mobilemindtech/tcl-sjson)
-e o [SimpleTemplater](https://github.com/mobilemindtech/tcl-simple-templater).
+It runs on [tfast](https://github.com/mobilemindtech/tfast) (threaded HTTP
+server), [tcldb](https://github.com/mobilemindtech/tcldb)
+(SQLite, MySQL, PostgreSQL), [sjson](https://github.com/mobilemindtech/tcl-sjson)
+and [SimpleTemplater](https://github.com/mobilemindtech/tcl-simple-templater).
 
-## Um gosto
+## Quick start
+
+```sh
+make install                      # the package, and the command trails in /usr/local/bin
+trails create myapp
+cd myapp
+./app.tcl dev                     # http://localhost:3000
+```
+
+The requirements (Tcl 9, tjit, tcllib, tdbc) and the dependencies are in
+[Getting started](https://mobilemindtech.github.io/trails/getting-started.html).
+`trails create` makes the whole application: configuration, a start page
+(in English and Portuguese), a layout, error pages and tests. Then:
 
 ```sh
 ./app.tcl generate scaffold Post title:string body:text published:bool
-./app.tcl dev                     # http://localhost:5151/post
+./app.tcl dev                     # http://localhost:3000/post
 ```
 
-Um controller:
+## A taste
+
+A controller:
 
 ```tcl
 namespace eval ::controllers {
   oo::class create PostController {
     Controller {
       scaffold true                     ;# index, show, create, save, edit, update, delete
-      roles {* admin index {} show {}}  ;# leitura pública; o resto, admin
+      roles {* admin index {} show {}}  ;# public reading; the rest, admin
       inject {{mail PostMailer}}
     }
 
@@ -46,7 +62,7 @@ namespace eval ::controllers {
 }
 ```
 
-Um service, com validação:
+A service, with validation:
 
 ```tcl
 namespace eval ::services {
@@ -54,14 +70,14 @@ namespace eval ::services {
     Service {}
     method validate {post} {
       if {[$post prop title] eq ""} {
-        ::trails::services::invalid {title "o título é obrigatório"}
+        ::trails::services::invalid {title "the title is required"}
       }
     }
   }
 }
 ```
 
-Um job periódico e um e-mail em segundo plano:
+A periodic job and an email in the background:
 
 ```tcl
 namespace eval ::jobs {
@@ -74,7 +90,7 @@ namespace eval ::jobs {
 ::trails::mail::later PostMailer published $post_id
 ```
 
-Rotas e middlewares no `application.yaml`:
+Routes and middlewares in `application.yaml`:
 
 ```yaml
 web:
@@ -89,32 +105,33 @@ web:
         - {path: /posts, handler: ::api::posts}
 ```
 
-E um teste:
+And a test:
 
 ```tcl
 test create_post {} -setup reset_database -body {
-  dict get [request POST /post -form {title Olá body Texto}] status
+  dict get [request POST /post -form {title Hello body Text}] status
 } -result 303
 ```
 
-## Exemplo
+## Example
 
-O [trails-app](https://github.com/mobilemindtech/trails-app) é uma loja virtual
-pequena: contas, admin com 2FA, produtos com imagem, carrinho, checkout,
-e-mails e jobs.
+[trails-app](https://github.com/mobilemindtech/trails-app) is a small online
+shop: accounts, an admin with 2FA, products with images, cart, checkout,
+emails and jobs.
 
-## Desenvolvimento do Trails
+## Developing Trails
 
 ```
-make deps          clona tfast, tcldb, tcl-sjson, tcl-tools e tcl-simple-templater em .deps
-make check-deps    confere os pacotes (tjit, tcllib, tdbc, libcrypto...)
-make test          roda os testes (TEST=html.test para alguns arquivos)
-make install       instala em [info library]/trails (LIBDIR=..., DESTDIR=...)
-mdbook serve docs/book   o livro, em http://localhost:3000
+make deps          clones tfast, tcldb, tcl-sjson, tcl-tools and tcl-simple-templater into .deps
+make check-deps    checks the packages (tjit, tcllib, tdbc, libcrypto...)
+make test          runs the tests (TEST=html.test for some files)
+make install       installs into [info library]/trails and the command trails into
+                   /usr/local/bin (LIBDIR=..., BINDIR=..., DESTDIR=...)
+mdbook serve docs/book   the book, at http://localhost:3000
 ```
 
-O CI roda os testes com Tcl 9.0 e 9.1 e publica o livro no GitHub Pages.
+CI runs the tests with Tcl 9.0 and 9.1 and publishes the book on GitHub Pages.
 
-## Licença
+## License
 
 [Apache 2.0](LICENSE)

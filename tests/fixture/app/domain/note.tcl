@@ -9,6 +9,10 @@ namespace eval ::domain {
         stars {{stars_ int}        {json stars int}}
         done  {{done_ bool}        {json done bool}}
       }
+      validate {
+        title {{max_length 40} {unique -nocase}}
+        stars {{min 0} {max 10 -message "{label}: 10 at most"}}
+      }
     }
   }
 }

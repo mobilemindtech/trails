@@ -1,57 +1,59 @@
-# Views e templates
+# Views and templates
 
-Os templates ficam em `app/views` (ou em `web.template.views`). Cada um é
-compilado uma vez para uma proc do Tcl e guardado; é compilado de novo
-quando ele, ou um template que ele estende ou inclui, muda de data. Mudar um
-template não exige reiniciar, e renderizar custa uma fração de milissegundo.
+Templates live in `app/views` (or in `web.template.views`). Each one is
+compiled once into a Tcl proc and cached; it is compiled again when it, or a
+template it extends or includes, changes its modification time. Changing a
+template does not require a restart, and rendering takes a fraction of a
+millisecond.
 
 ```
 app/views/
   templates/main.html          layout
-  post/index.html              PostController, ação index
-  post/form.html               incluído por create.html e edit.html
+  post/index.html              PostController, index action
+  post/form.html               included by create.html and edit.html
   404.html  500.html  error.html
   mailers/postMailer/*.html    e-mails
 ```
 
-`my render` sem opção de corpo usa `views/<controller>/<ação>.html`. Com
-`-view nome`, `views/<controller>/nome.html`; com `-view /nome`, a partir da
-raiz. Um nome sem `.html` ganha a extensão.
+`my render` without a body option uses `views/<controller>/<action>.html`.
+With `-view name`, `views/<controller>/name.html`; with `-view /name`, from
+the root. A name without `.html` gets the extension.
 
-## Sintaxe
+## Syntax
 
-O motor padrão é o [SimpleTemplater](https://github.com/mobilemindtech/tcl-simple-templater).
+The default engine is [SimpleTemplater](https://github.com/mobilemindtech/tcl-simple-templater).
 
 ```html
-<h1>{{post.title}}</h1>                     <!-- escapado -->
-<div>{{post.body_html|safe}}</div>          <!-- sem escapar -->
+<h1>{{post.title}}</h1>                     <!-- escaped -->
+<div>{{post.body_html|safe}}</div>          <!-- not escaped -->
 
 {% for c in comments %}
 <p>{{loop.count}}. {{c.author}}: {{c.text}}</p>
 {% endfor %}
 
 {% if user %}
-<a href="/logout">Sair</a>
+<a href="/logout">Log out</a>
 {% else %}
-<a href="/login">Entrar</a>
+<a href="/login">Log in</a>
 {% endif %}
 
 {% if not items %}
-<p>Nada aqui.</p>
+<p>Nothing here.</p>
 {% endif %}
 
 {% if post.status == "draft" %}
-<span class="badge">rascunho</span>
+<span class="badge">draft</span>
 {% endif %}
 ```
 
-- `{{a.b}}` lê a chave `b` do dict `a`; `{{lista.0}}`, um item de lista.
-- Os `if` aceitam `== != < > <= >= in ni` e `not`.
-- As tags `{% for %}`, `{% if %}`, `{% else %}` e `{% end... %}` ficam em
-  linhas próprias.
-- Os valores são escapados; `|safe` desliga isso para HTML confiável.
+- `{{a.b}}` reads the key `b` of the dict `a`; `{{list.0}}`, an item of a
+  list.
+- `if` accepts `== != < > <= >= in ni` and `not`.
+- The tags `{% for %}`, `{% if %}`, `{% else %}` and `{% end... %}` must be on
+  their own lines: an inline `{% for %}...{% endfor %}` is not supported.
+- Values are escaped; `|safe` turns that off for trusted HTML.
 
-## Layouts e includes
+## Layouts and includes
 
 ```html
 <!-- app/views/templates/main.html -->
@@ -74,22 +76,44 @@ O motor padrão é o [SimpleTemplater](https://github.com/mobilemindtech/tcl-sim
 {% endblock %}
 ```
 
-Os caminhos de `extends` e `include` são relativos ao arquivo do template.
-Um template pode estender outro que também estende: um `simple.html` estende
-`main.html` e só troca a navegação, por exemplo.
+The paths of `extends` and `include` are relative to the template file. A
+template can extend another that also extends one: a `simple.html` extends
+`main.html` and only changes the navigation, for example.
 
-## O que os templates recebem
+## What templates get
 
-- o model passado em `-model`;
-- `controller`, `action`, `base` (o path do controller), `prefix` (o path
-  sem a barra final) e `env`;
-- `csrf_field` (o input escondido com o token, para `{{csrf_field|safe}}`
-  em cada formulário) e `csrf_token` (veja [CSRF](auth.md#csrf));
-- o dict de `view_context`, quando o controller tem esse método
-  (veja [Controllers](controllers.md#view_context)).
+- the model passed in `-model`;
+- `controller`, `action`, `base` (the controller's path), `prefix` (the path
+  without the trailing slash) and `env`;
+- `csrf_field` (the hidden input with the token, for `{{csrf_field|safe}}`
+  in each form) and `csrf_token` (see [CSRF](auth.md#csrf));
+- `t`, the tree of translations of the current locale
+  (`{{t.welcome.title}}`), `locale` (the locale of the request) and
+  `locales` (those the site offers; see [Internationalization](i18n.md));
+- `flash`, the messages of the [flash](sessions.md#flash)
+  (`{{flash.notice}}`);
+- the dict of `view_context`, when the controller has that method
+  (see [Controllers](controllers.md#view_context)).
 
-Monte nos controllers ou services os valores já formatados (datas,
-dinheiro): os templates não chamam procs.
+```html
+<h1>{{t.welcome.title}}</h1>
+<html lang="{{locale}}">
+```
+
+## Filters
+
+Besides `safe`, the templates have the filters of
+[Internationalization](i18n.md):
+
+| Filter | |
+|---|---|
+| `{{order.status\|t:"status."}}` | translates a key built from the value, with a prefix (`status.pending`) |
+| `{{order.total\|number:"2"}}` | a number in the locale's format, with 2 decimals (`1.234,50` in pt-BR) |
+| `{{order.created_at\|date}}` | a date (in seconds) in `format.date` of the locale |
+| `{{order.created_at\|datetime}}` | a date and time in `format.datetime` |
+
+Templates do not call procs: anything else (money with a currency, a value
+that depends on the user) is formatted in the controller or the service.
 
 ```tcl
 method show {req} {
@@ -99,19 +123,25 @@ method show {req} {
 }
 ```
 
-## Outro motor
+## Error pages
+
+The error pages listed in `web.template.errors` (`404.html`, `500.html`...) get
+`status`, `message`, `path` and `env` (and `error` in dev), plus `t`,
+`locale` and `locales`, so they can be translated as well.
+
+## Another engine
 
 ```yaml
 web:
   template:
     render:
-      file: ::myengine::render_file     # {arquivo contexto}
-      text: ::myengine::render_text     # {texto contexto}
+      file: ::myengine::render_file     # {file context}
+      text: ::myengine::render_text     # {text context}
 ```
 
-## Fora de um controller
+## Outside a controller
 
 ```tcl
-::trails::views::render post/show {post {title Oi}}
-::trails::views::render_text {Oi {{name}}} {name Ana}
+::trails::views::render post/show {post {title Hi}}
+::trails::views::render_text {Hi {{name}}} {name Ana}
 ```

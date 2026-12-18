@@ -1,126 +1,159 @@
-# Autenticação e papéis
+# Authentication and roles
 
-Trails autentica usuários guardados no banco, com sessões assinadas, papéis
-(roles) por rota ou por ação e segundo fator por TOTP (Google Authenticator,
-Authy, 1Password...).
+Trails authenticates users stored in the database, with signed sessions,
+roles per route or per action, and a second factor by TOTP (Google
+Authenticator, Authy, 1Password...).
 
-## Ligar
+## Turning it on
 
 ```sh
-./app.tcl generate auth       # app/domain/user.tcl e a migration de app_user
+./app.tcl generate auth       # app/domain/user.tcl and the app_user migration
 ```
 
 ```yaml
 auth:
   enabled: true
-  secret: ${AUTH_SECRET}      # 32 caracteres ou mais
+  secret: ${AUTH_SECRET}      # 32 characters or more
 ```
 
-O model precisa dos campos `username`, `password`, `roles`, `active` e
-`totp_secret`. `totp_step` e `session_version` são opcionais, e o gerador já os
-inclui (veja abaixo). Pode ter outros campos (`name`, `created_at`...).
+The model needs the fields `username`, `password`, `roles`, `active` and
+`totp_secret`. `totp_step` and `session_version` are optional, and the
+generator already includes them (see below). It may have other fields
+(`name`, `created_at`...).
 
-Com `auth.enabled`, todo request com uma sessão válida traz o usuário:
+With `auth.enabled`, every request with a valid session carries the user:
 
 ```tcl
-req get $req user        ;# o username
+req get $req user        ;# the username
 req get $req user_id
-req get $req roles       ;# lista
+req get $req roles       ;# a list
 ```
 
-A sessão vem do cookie `trails_session` (HttpOnly, SameSite=Lax) ou do
-cabeçalho `Authorization: Bearer TOKEN`.
+The session comes from the `trails_session` cookie (HttpOnly, SameSite=Lax) or
+from the `Authorization: Bearer TOKEN` header.
 
-## Opções
+## Options
 
 ```yaml
 auth:
   enabled: true
   secret: ${AUTH_SECRET}
   model: ::domain::User
-  max_age: 86400               # segundos de uma sessão
-  secure_cookie: false         # true atrás de HTTPS
-  login: /login                # "" desliga as rotas de login e logout
+  max_age: 86400               # seconds of a session
+  secure_cookie: false         # true behind HTTPS
+  login: /login                # "" turns off the login and logout routes
   logout: /logout
-  home: /                      # para onde o login vai sem ?next=
+  home: /                      # where a login goes without ?next=
   after_logout: /login
   min_password: 8
-  login_rate: 10 60            # tentativas por segundos, por endereço
-  login_view: login.html       # template da página de login
-  messages:                    # mensagens da página de login
-    invalid: e-mail ou senha inválidos
-    inactive: conta desativada
-    otp: informe o código do autenticador
-  rules:                       # caminhos e os papéis que exigem
+  login_rate: 10 60            # attempts per seconds, per address
+  login_view: login.html       # template of the login page
+  messages:                    # optional: fixed login error messages
+    invalid: invalid e-mail or password
+    inactive: account disabled
+    otp: enter the authenticator code
+  rules:                       # paths and the roles they require
     - {path: /admin, roles: admin}
 ```
 
-## Login e logout
+## Login and logout
 
-- `GET /login` mostra o formulário: o template `login_view`, se existir, com
-  `next`, `error`, `username`, `otp` (o código é pedido?) e `action`; senão,
-  uma página simples.
-- `POST /login` recebe `username`, `password`, `otp` e `next`. Com formulário,
-  redireciona para `next` (só caminhos do próprio site). Com JSON, responde
-  `{"token", "user", "roles"}`, para clientes de API.
-- `POST /logout` apaga o cookie e vai para `after_logout`.
+- `GET /login` shows the form: the `login_view` template, if it exists, with
+  `next`, `error`, `username`, `otp` (is the code asked for?), `action`,
+  `csrf_field`, `csrf_token`, `t` and `locale`; otherwise, a simple default
+  page.
+- `POST /login` receives `username`, `password`, `otp` and `next`. With a
+  form, it redirects to `next` (only paths of the site itself). With JSON, it
+  answers `{"token", "user", "roles"}`, for API clients.
+- `POST /logout` deletes the cookie and goes to `after_logout`.
 
-As tentativas de login são limitadas por `login_rate`.
+Login attempts are limited by `login_rate`.
 
-## Senhas e sessões
+### Messages of the login page
 
-- Senhas: PBKDF2-HMAC-SHA256 com 600 mil iterações e salt aleatório (libcrypto
-  do OpenSSL via FFI do tjit). Hashes antigos, com menos iterações, são
-  refeitos no próximo login.
-- Sessão: `id.expira.assinatura`, com HMAC-SHA256 do `secret` e do estado do
-  usuário: parte do hash da senha, o segredo TOTP e, se o model tiver o campo,
-  `session_version`. Trocar a senha, ligar ou desligar o segundo fator e
-  desativar o usuário encerram as sessões.
-- Com o campo `session_version` (inteiro, padrão 0), o logout encerra a sessão
-  também no servidor: um token copiado para de valer. Ele encerra todas as
-  sessões do usuário, em todos os aparelhos. `::trails::auth::revoke_sessions
-  user` faz o mesmo em código.
-- Usernames são comparados sem diferenciar maiúsculas: `Ana@X.com` e
-  `ana@x.com` são a mesma conta.
-- O `next` do login só aceita caminhos do próprio site (`/...`), sem
-  caracteres de controle: `//outro.site` ou `/\toutro.site` vão para `home`.
+The texts of the default login page and the login errors come from the i18n
+keys `auth.*`, in the current locale (see
+[Internationalization](i18n.md)). Trails ships them in English and Brazilian
+Portuguese (`i18n/en.yaml` and `i18n/pt-BR.yaml`), and the app can override
+any of them in `app/i18n/<locale>.yaml`:
 
-## Papéis
+```yaml
+# app/i18n/en.yaml
+auth:
+  title: Sign in               # title and heading of the default page
+  username: E-mail
+  password: Password
+  otp: Authenticator code
+  submit: Sign in
+  invalid: invalid e-mail or password
+  inactive: account disabled
+  code: enter the authenticator code
+```
 
-Num controller:
+For the errors, an entry in `auth.messages` (`invalid`, `inactive`, `otp`)
+takes precedence over the i18n key (`auth.invalid`, `auth.inactive`,
+`auth.code`), but it is the same text in every locale; prefer the i18n files
+in a site with more than one language. A `login_view` template can use
+`{{t.auth.title}}` and the other keys as well.
+
+## Passwords and sessions
+
+- Passwords: PBKDF2-HMAC-SHA256 with 600 thousand iterations and a random
+  salt (OpenSSL libcrypto through tjit's FFI). Old hashes, with fewer
+  iterations, are redone on the next login.
+- Session: `id.expiry.signature`, with an HMAC-SHA256 of the `secret` and of
+  the user's state: part of the password hash, the TOTP secret and, if the
+  model has the field, `session_version`. Changing the password, turning the
+  second factor on or off and disabling the user end the sessions.
+- With the `session_version` field (integer, default 0), logout also ends the
+  session on the server: a copied token stops working. It ends all sessions of
+  the user, on every device. `::trails::auth::revoke_sessions user` does the
+  same in code.
+- The login gives the [session](sessions.md) of the server a new id (its
+  data stays) and the logout ends it.
+- Usernames are compared case-insensitively: `Ana@X.com` and `ana@x.com` are
+  the same account.
+- The `next` of the login only accepts paths of the site itself (`/...`),
+  without control characters: `//other.site` or `/\tother.site` go to
+  `home`.
+
+## Roles
+
+In a controller:
 
 ```tcl
 Controller {
-  roles admin,staff                    ;# todas as ações
+  roles admin,staff                    ;# all actions
 }
 Controller {
-  roles {* * index {} show {}}         ;# index e show públicas; as demais, qualquer usuário logado
+  roles {* * index {} show {}}         ;# index and show public; the others, any logged-in user
 }
 Controller {
-  roles {* admin me *}                 ;# me: logado; as demais: admin
+  roles {* admin me *}                 ;# me: logged in; the others: admin
 }
 ```
 
-O dict dá os papéis por ação: `*` como chave são as demais ações; `*` como
-valor é qualquer usuário logado; `{}` é público. Um valor só é lido como dict
-quando todas as chaves são `*` ou ações do controller: `roles {admin staff}`
-e `roles {admin, staff}` são listas de papéis, exigidas em todas as ações.
+The dict gives the roles per action: `*` as a key is the other actions; `*` as
+a value is any logged-in user; `{}` is public. A value is only read as a dict
+when all keys are `*` or actions of the controller: `roles {admin staff}` and
+`roles {admin, staff}` are lists of roles, required in all actions.
 
-Nas rotas do YAML, `roles: admin` (veja [Rotas](rotas.md)); por caminho,
+In the YAML routes, `roles: admin` (see [Routes](routes.md)); by path,
 `auth.rules`.
 
-Sem usuário, quem pede HTML vai para `/login?next=...`, e quem pede JSON (ou
-manda `Authorization`) recebe 401. Com usuário e sem o papel: 403.
+Without a user, a request for HTML goes to `/login?next=...`, and a request
+for JSON (or one that sends `Authorization`) gets 401. With a user but without
+the role: 403.
 
-Em código:
+In code:
 
 ```tcl
-::trails::auth::check $req {admin}           ;# 1 ou 0
-::trails::auth::current_user $req            ;# a entidade (destrua), ou ""
-::trails::auth::require_middleware {admin}   ;# um middleware do tfast
+::trails::auth::check $req {admin}           ;# 1 or 0
+::trails::auth::current_user $req            ;# the entity (destroy it), or ""
+::trails::auth::require_middleware {admin}   ;# a tfast middleware
 ```
 
-## Criar contas
+## Creating accounts
 
 ```tcl
 method signup {req} {
@@ -129,12 +162,12 @@ method signup {req} {
     set user [::trails::auth::create_user [dict get $in email] [dict get $in password] customer \
                 [dict create name [dict get $in name]]]
   } trap {TRAILS AUTH EXISTS} {} {
-    return [my render -status 422 -model {error "e-mail já cadastrado"}]
+    return [my render -status 422 -model {error "e-mail already registered"}]
   } trap {TRAILS AUTH PASSWORD} {} {
-    return [my render -status 422 -model {error "senha curta"}]
+    return [my render -status 422 -model {error "password too short"}]
   }
   try {
-    # já entra logado
+    # logged in right away
     return [::trails::auth::start_session [my redirect / 303] $user]
   } finally {
     $user destroy
@@ -144,37 +177,37 @@ method signup {req} {
 
 | Proc | |
 |---|---|
-| `create_user username senha ?roles? ?valores?` | grava um usuário; erros `TRAILS AUTH EXISTS`, `TRAILS AUTH PASSWORD`, `TRAILS AUTH USERNAME` |
-| `set_password user senha` | troca a senha (e encerra as outras sessões) |
-| `start_session resp user` | a resposta com o cookie da sessão |
-| `end_session resp` | a resposta sem a sessão |
-| `token user` | um token para `Authorization: Bearer` |
-| `login_user username senha ?otp?` | `{ok USER}` ou `{error invalid\|inactive\|otp}` |
-| `use_totp user código` | confere o código e, com `totp_step`, recusa um código já usado |
-| `revoke_sessions user` | encerra todas as sessões (precisa de `session_version`) |
+| `create_user username password ?roles? ?values?` | saves a user; errors `TRAILS AUTH EXISTS`, `TRAILS AUTH PASSWORD`, `TRAILS AUTH USERNAME` |
+| `set_password user password` | changes the password (and ends the other sessions) |
+| `start_session resp user` | the response with the session cookie |
+| `end_session resp` | the response without the session |
+| `token user` | a token for `Authorization: Bearer` |
+| `login_user username password ?otp?` | `{ok USER}` or `{error invalid\|inactive\|otp}` |
+| `use_totp user code` | checks the code and, with `totp_step`, rejects a code already used |
+| `revoke_sessions user` | ends all sessions (needs `session_version`) |
 
-## Segundo fator (TOTP)
+## Second factor (TOTP)
 
-Um usuário com `totp_secret` precisa do código de 6 dígitos no login. Com o
-campo `totp_step` (inteiro) no model, um código já usado é recusado, mesmo
-dentro dos 30 segundos em que ainda vale.
+A user with `totp_secret` needs the 6-digit code to log in. With the
+`totp_step` field (integer) in the model, a code already used is rejected,
+even within the 30 seconds in which it is still valid.
 
-Pela linha de comando:
+From the command line:
 
 ```sh
-./app.tcl user totp ana@x.com          # mostra o segredo e a URI otpauth://
+./app.tcl user totp ana@x.com          # shows the secret and the otpauth:// URI
 ./app.tcl user totp ana@x.com -off
 ```
 
-Pelo site, como na loja de exemplo: a página mostra um segredo novo e o
-QR code da URI; o usuário confirma com a senha e um código do aplicativo, e só
-então o segredo é gravado. Como isso encerra as outras sessões, a resposta
-traz uma sessão nova (`start_session`). Peça a senha também para desligar, e
-ponha um `rate_limit` nessas rotas.
+From the site, as in the example shop: the page shows a new secret and the QR
+code of the URI; the user confirms with the password and a code from the app,
+and only then is the secret saved. Since this ends the other sessions, the
+response carries a new session (`start_session`). Ask for the password to turn
+it off as well, and put a `rate_limit` on these routes.
 
 ```tcl
 set secret [::trails::auth::totp::secret]
-set uri [::trails::auth::totp::uri $secret $username "Minha Loja"]
+set uri [::trails::auth::totp::uri $secret $username "My Shop"]
 ...
 if {[::trails::auth::password::verify [req form $req password] [$user prop password]]
     && [::trails::auth::totp::verify $secret [req form $req code]]} {
@@ -184,8 +217,8 @@ if {[::trails::auth::password::verify [req form $req password] [$user prop passw
 }
 ```
 
-Para exigir o segundo fator de um grupo (os admins, por exemplo), um `enter`
-numa base dos controllers basta:
+To require the second factor for a group (the admins, for example), an
+`enter` in a base controller is enough:
 
 ```tcl
 method enter {req} {
@@ -202,9 +235,9 @@ method enter {req} {
 
 ## CSRF
 
-O Trails liga o middleware `csrf` do tfast. POST, PUT, PATCH e DELETE
-precisam do token da página: no campo `_csrf` de um formulário ou no
-cabeçalho `X-CSRF-Token`. Sem ele, a resposta é 403.
+Trails turns on the tfast `csrf` middleware. POST, PUT, PATCH and DELETE need
+the page's token: in the `_csrf` field of a form or in the `X-CSRF-Token`
+header. Without it, the response is 403.
 
 ```html
 <form method="post" action="/cart/add/{{product.id}}">
@@ -213,9 +246,9 @@ cabeçalho `X-CSRF-Token`. Sem ele, a resposta é 403.
 </form>
 ```
 
-- Os templates recebem `csrf_field` (o input escondido; use `|safe`) e
-  `csrf_token`. Para um `fetch`, ponha o token numa `<meta>` e envie o
-  cabeçalho:
+- Templates get `csrf_field` (the hidden input; use `|safe`) and
+  `csrf_token`. For a `fetch`, put the token in a `<meta>` and send the
+  header:
 
   ```html
   <meta name="csrf" content="{{csrf_token}}">
@@ -225,50 +258,50 @@ cabeçalho `X-CSRF-Token`. Sem ele, a resposta é 403.
     document.querySelector("meta[name=csrf]").content}})
   ```
 
-- Na DSL de HTML: `::trails::html::csrf $req` dentro do `form`.
-- A página de login padrão e os formulários do gerador já trazem o campo.
-- O token fica preso à sessão: depois do login (ou do logout), as páginas
-  trazem um novo, e um token de antes é recusado.
-- O cookie `csrf` só vai na resposta de uma página que pediu o token, e só
-  quando a requisição não tinha um válido.
-- A chave vem de `auth.secret` (ou de `web.csrf.secret`), então todos os
-  processos do site aceitam os mesmos tokens.
-- Ficam de fora:
-  - requisições com `Authorization: Bearer` e sem cookie de sessão, que o
-    navegador não manda sozinho;
-  - os controllers com `csrf false`;
-  - as rotas de `web.routes` com `csrf: false` (vale também para as rotas
-    abaixo delas);
-  - os paths de `web.csrf.exempt`.
+- In the HTML DSL: `::trails::html::csrf $req` inside the `form`.
+- The default login page and the generator's forms already include the field.
+- The token is bound to the session: after login (or logout), pages carry a
+  new one, and an earlier token is rejected.
+- The `csrf` cookie is only sent in the response of a page that asked for the
+  token, and only when the request did not have a valid one.
+- The key comes from `auth.secret` (or from `web.csrf.secret`), so all
+  processes of the site accept the same tokens.
+- Excluded:
+  - requests with `Authorization: Bearer` and no session cookie, which the
+    browser does not send on its own;
+  - controllers with `csrf false`;
+  - `web.routes` routes with `csrf: false` (this also applies to the routes
+    below them);
+  - the paths in `web.csrf.exempt`.
 
 ```yaml
 web:
-  csrf: true             # padrão; false desliga
-  # ou:
+  csrf: true             # default; false turns it off
+  # or:
   csrf:
-    exempt: [/hooks/*]   # globs de paths sem a verificação
-    secret: ...          # sem auth: a chave (padrão: aleatória por processo)
+    exempt: [/hooks/*]   # globs of paths without the check
+    secret: ...          # without auth: the key (default: random per process)
 ```
 
 ```tcl
 oo::class create WebhookController {
   Controller { csrf false allowed-methods {stripe post} }
-  method stripe {req} { ... }   ;# confere a assinatura do Stripe
+  method stripe {req} { ... }   ;# checks the Stripe signature
 }
 ```
 
-O `origin_check` continua útil junto: ele recusa o que vem de outras
-origens; o token cobre o que chega sem `Origin` e o que vem de outros
-subdomínios.
+`origin_check` is still useful alongside it: it rejects what comes from other
+origins; the token covers what arrives without `Origin` and what comes from
+other subdomains.
 
-## Pela linha de comando
+## From the command line
 
 ```
-./app.tcl user add ana@x.com -roles admin,staff    # pede a senha
+./app.tcl user add ana@x.com -roles admin,staff    # asks for the password
 ./app.tcl user list
 ./app.tcl user passwd ana@x.com
 ./app.tcl user roles ana@x.com admin
 ./app.tcl user enable|disable ana@x.com
 ./app.tcl user delete ana@x.com
-./app.tcl user prod list                           # em outro ambiente
+./app.tcl user prod list                           # in another environment
 ```

@@ -1,0 +1,76 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+::trails::testing::boot
+namespace import ::trails::testing::*
+namespace import ::trails::i18n::t
+
+proc st {resp} { dict get $resp status }
+proc body {resp} { dict get $resp body }
+
+# the site in pt-BR and en
+::trails::configs::config set i18n [dict create default pt-BR locales {pt-BR en} timezone :UTC]
+
+test t_messages {interpolation, fallbacks, missing keys} -body {
+  list [t hello name Ana] [t hello -locale en name Bob] [t status.paid -locale en-GB] \
+    [t only_pt] [t only_en] [t only_en -locale en] [t nope.key] [t validation.required -locale fr label x]
+} -result {{Olá, Ana} {Hello, Bob} Paid {só em pt} only_en {English only} nope.key {informe x}}
+
+test t_plurals {pt: 0 and 1 are one; en: only 1} -body {
+  list [t items -count 0] [t items -count 1] [t items -count 2] \
+    [t items -count 0 -locale en] [t items -count 1 -locale en]
+} -result {{0 item} {1 item} {2 itens} {0 items} {1 item}}
+
+test numbers_and_dates {} -body {
+  list [::trails::i18n::number 1234567.891 2] [::trails::i18n::number -0.001 2] \
+    [::trails::i18n::number 1234567.891 2 en] [::trails::i18n::number 999] \
+    [::trails::i18n::date 0 date en] [::trails::i18n::with pt-BR { ::trails::i18n::date 86400 }]
+} -result {1.234.567,89 0,00 1,234,567.89 999 1970-01-01 02/01/1970}
+
+test negotiate {query, cookie, Accept-Language, default} -body {
+  lmap h {
+    {}
+    {accept-language {en-US,en;q=0.9}}
+    {accept-language {fr;q=1, en;q=0.5, pt;q=0.8}}
+    {accept-language {de}}
+    {cookie lang=en}
+  } {
+    set req [::tfast::http::new_request [dict create method GET path / headers $h query {}]]
+    ::trails::i18n::negotiate $req
+  }
+} -result {pt-BR en pt-BR pt-BR en}
+
+test pages_in_the_locale {the middleware, ?lang= keeps it in a cookie} -body {
+  set pt [request GET /site/pages/i18n -headers {accept-language pt-BR}]
+  set en [request GET /site/pages/i18n?lang=en]
+  list [body $pt] [body $en] [llength [lsearch -all -glob [dict get $en headers] lang=en*]] \
+    [body [request GET /site/pages/i18n -headers {cookie lang=en accept-language pt}]] \
+    [t hello name x]
+} -result [list {Pago|pt-BR|1.234,50|Pago|01/01/1970} {Paid|en|1,234.50|Paid|1970-01-01} 1 \
+            {Paid|en|1,234.50|Paid|1970-01-01} {Olá, x}]
+
+test validation_in_the_locale {messages and labels of the locale} -body {
+  set rules {stars {required} title {{max_length 2 -message validation.too_long}}}
+  ::trails::i18n::add en {validation.too_long "too long!"}
+  list [::trails::validation::check {title abc} $rules] \
+    [::trails::i18n::with en { ::trails::validation::check {title abc} $rules }]
+} -result {{stars {informe as estrelas} title validation.too_long} {stars {the stars is required} title {too long!}}}
+
+test login_page_in_the_locale {the default page} -body {
+  set ctx {next / error "" username "" otp 0 action /login csrf_token ""}
+  list [regexp {Usuário} [::trails::auth::default_login_page $ctx]] \
+    [regexp {Username} [::trails::i18n::with en { ::trails::auth::default_login_page $ctx }]]
+} -result {1 1}
+
+test mail_later_keeps_the_locale {} -setup {
+  ::trails::testing::reset_database
+  ::trails::configs::config set jobs mode thread
+} -body {
+  ::trails::i18n::with en { ::trails::mail::later NoteMailer created 1 }
+  lindex [$::tcldb::ds select_one {select args_ from trails_jobs where job_ = '::trails::mail::DeliveryJob'}] 0
+} -cleanup {
+  ::trails::configs::config set jobs mode inline
+  $::tcldb::ds exec {delete from trails_jobs}
+} -result {@locale:en NoteMailer created 1}
+
+cleanupTests

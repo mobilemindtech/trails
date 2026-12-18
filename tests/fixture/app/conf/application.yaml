@@ -46,3 +46,13 @@ datasource:
     driver: sqlite3
     database: ':memory:'
     pool_size: 1
+plugins:
+  hello:
+    greeting: Oi
+  console: {}
+  observability:
+    metrics_token: tok
+    slow_ms: 0
+  ai:
+    api_key: test-key
+    max_retries: 1

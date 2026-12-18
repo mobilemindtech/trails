@@ -16,6 +16,7 @@ foreach f {
   configs/configs.tcl
   database/datasource.tcl
   domain/active_record.tcl
+  validation/validation.tcl
   di/di.tcl
   services/service.tcl
   lifecycle/lifecycle.tcl
@@ -24,6 +25,10 @@ foreach f {
   auth/crypto.tcl
   auth/auth.tcl
   csrf/csrf.tcl
+  session/redis.tcl
+  session/session.tcl
+  i18n/i18n.tcl
+  plugins/plugins.tcl
   jobs/jobs.tcl
   mail/mail.tcl
   controllers/controller.tcl
@@ -31,6 +36,7 @@ foreach f {
   testing/testing.tcl
   dev/reloader.tcl
   template_generator.tcl
+  create/create.tcl
 } {
   source [file join $::trails::home $f]
 }
@@ -64,8 +70,11 @@ namespace eval ::trails::app {
     variable loaded
     if {$loaded} { return }
     set loaded 1
+    # those of the plugins first: the application can change them
     foreach dir {domain services mailers jobs filters handlers views controllers} {
-      load_files [find_tcl ./app/$dir]
+      set files {}
+      foreach d [::trails::plugins::dirs $dir] { lappend files {*}[find_tcl $d] }
+      load_files [concat $files [find_tcl ./app/$dir]]
     }
     # the hooks of the application (trails::on boot|start|stop)
     if {[file isfile ./app/bootstrap.tcl]} {
@@ -129,6 +138,9 @@ namespace eval ::trails::app {
 
     configure_log
 
+    ::trails::plugins::load
+    foreach d [::trails::plugins::dirs i18n] { ::trails::i18n::add_dir $d }
+
     if {[::trails::database::init]} {
       set migrate [dict get $opts -migrate]
       if {$migrate eq "auto"} {
@@ -159,8 +171,10 @@ namespace eval ::trails::app {
       register_middleware $mw
     }
     ::trails::csrf::configure
+    ::trails::i18n::configure
+    ::trails::session::configure
 
-    foreach dir [config getdef web public assets {}] {
+    foreach dir [concat [config getdef web public assets {}] [::trails::plugins::dirs assets]] {
       if {[file isdirectory $dir]} {
         ::tfast::tfast register public dir $dir
       }
@@ -175,6 +189,7 @@ namespace eval ::trails::app {
     set routes [::trails::auth::configure]
     lappend routes {*}[::trails::controllers::register_all]
     lappend routes {*}[register_config_routes]
+    lappend routes {*}[::trails::plugins::http]
 
     set ws [config getdef web websocket {}]
     if {[dict getdef $ws path ""] ne "" && [dict getdef $ws handler ""] ne ""} {
@@ -335,8 +350,15 @@ Usage: ./app.tcl <command> [-config FILE]
   user ?env? add NAME ?-roles a,b? ?-password P?   users of auth (also: list, passwd,
                           roles NAME a,b, enable, disable, totp ?-off?, delete)
   jobs ?env? ?work ?queue ...??   run the jobs (also: list, failed, retry ?ID|all?, clear)
+  <command> ?env? ...     a command of a plugin (console...)
   help
 }
+  # the commands of the plugins of the application
+  if {![catch {::trails::configs::config init ""; ::trails::plugins::load}]} {
+    foreach {c plugin} [::trails::plugins::commands] {
+      puts [format "  %-23s (plugin %s)" $c $plugin]
+    }
+  }
 }
 
 proc ::trails::run_app {} {
@@ -435,8 +457,27 @@ proc ::trails::run_app {} {
       ::trails::template::generator::generate {*}$rest
     }
     default {
-      ::trails::show_usage
-      if {$cmd ni {help ""}} {
+      # a command of a plugin: ./app.tcl <command> ?dev|test|prod? ?args?
+      set found {}
+      if {$cmd ni {help ""} && ![catch {
+        if {$env in {dev test prod}} { ::trails::configs::setenv $env; set rest [lrange $rest 1 end] }
+        config init $config_file
+        ::trails::plugins::load
+      }]} {
+        set found [::trails::plugins::command $cmd]
+      }
+      if {![llength $found]} {
+        ::trails::show_usage
+        if {$cmd ni {help ""}} {
+          exit 1
+        }
+        return
+      }
+      ::trails::app::boot -config $config_file -migrate 0 -quiet 1 -http 0
+      set failed [catch {::trails::plugins::run_command $cmd {*}$rest} err]
+      ::trails::lifecycle::run stop
+      if {$failed} {
+        puts "::> $err"
         exit 1
       }
     }

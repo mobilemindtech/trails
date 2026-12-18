@@ -1,8 +1,8 @@
 # Controllers
 
-Um controller é uma classe de `::controllers` declarada com `Controller`.
-Todo método público (de nome com inicial minúscula) que recebe o request é uma
-ação.
+A controller is a class in `::controllers` declared with `Controller`.
+Every public method (with a lowercase first letter) that takes the request is
+an action.
 
 ```tcl
 namespace import ::trails::controllers::Controller
@@ -11,93 +11,96 @@ namespace eval ::controllers {
   oo::class create PostController {
     Controller {}
 
-    # GET /post/hello e /post/hello/:id
+    # GET /post/hello and /post/hello/:id
     method hello {req} {
-      my render -text "olá, [my param $req name visitante]"
+      my render -text "hello, [my param $req name visitor]"
     }
   }
 }
 ```
 
-## Rotas das ações
+## Action routes
 
-Cada ação responde em `/<path>/<ação>` e `/<path>/<ação>/:id`, só a `GET` (e
-`HEAD`), a menos que `allowed-methods` diga outra coisa. Uma ação que muda
-dados deve pedir `POST`: um `GET` pode vir de qualquer site, com o cookie do
-usuário, e o `origin_check` só protege os outros métodos.
+Each action answers at `/<path>/<action>` and `/<path>/<action>/:id`, only to
+`GET` (and `HEAD`), unless `allowed-methods` says otherwise. An action that
+changes data should require `POST`: a `GET` can come from any site, with the
+user's cookie, and `origin_check` only protects the other methods.
 
 ```tcl
 Controller {
   allowed-methods {add post remove post search get,post webhook any}
 }
 ```
- O path é o
-nome do controller sem `Controller`, com a inicial minúscula (`PostController`:
-`/post`; `BlogPostController`: `/blogPost`). O `IndexController` responde em
-`/`, e a sua ação `index` em `/` mesmo.
 
-A ação `index` de qualquer controller também responde no path dele
+The path is the controller name without `Controller`, with a lowercase first
+letter (`PostController`: `/post`; `BlogPostController`: `/blogPost`). The
+`IndexController` answers at `/`, and its `index` action at `/` as well.
+
+The `index` action of any controller also answers at the controller's path
 (`GET /post`).
 
-## Opções
+## Options
 
 ```tcl
 Controller {
-  scaffold true                        ;# ações de CRUD (abaixo)
-  domain ::domain::Post                ;# padrão: o do service, senão ::domain::<Nome>
-  service ::services::PostService      ;# padrão: ::services::<Nome>Service, se existir
-  route-path /posts                    ;# padrão: /post
+  scaffold true                        ;# CRUD actions (below)
+  domain ::domain::Post                ;# default: the service's, else ::domain::<Name>
+  service ::services::PostService      ;# default: ::services::<Name>Service, if it exists
+  route-path /posts                    ;# default: /post
   route-prefix /admin                  ;# /admin/posts/...
-  allowed-methods {hello get,post}     ;# métodos por ação (padrão: get; any para todos)
-  permit {title body published}        ;# campos que o scaffold aceita de um formulário
-  csrf false                           ;# sem token CSRF (APIs, webhooks)
+  allowed-methods {hello get,post}     ;# methods per action (default: get; any for all)
+  permit {title body published}        ;# fields the scaffold accepts from a form
+  csrf false                           ;# no CSRF token (APIs, webhooks)
   filters {* {auth enter *} save {audit leave post}}
-  roles {* admin index {}}             ;# veja Autenticação
+  roles {* admin index {}}             ;# see Authentication
   inject {CommentService {mail PostMailer}}
-  abstract true                        ;# só uma base: sem rotas
-  websocket true                       ;# veja Websockets
+  abstract true                        ;# only a base: no routes
+  websocket true                       ;# see Websockets
 }
 ```
 
 ## Scaffold
 
-Com `scaffold true`, o controller ganha um CRUD em HTML e JSON, a partir do
-model:
+With `scaffold true`, the controller gets a CRUD in HTML and JSON, built from
+the model:
 
-| Método e caminho | Ação | |
+| Method and path | Action | |
 |---|---|---|
-| `GET /post` | index | lista |
-| `GET /post/create` | create | formulário |
-| `POST /post` | save | cria; 303 para `/post/:id`, ou 201 em JSON |
+| `GET /post` | index | list |
+| `GET /post/create` | create | form |
+| `POST /post` | save | creates; 303 to `/post/:id`, or 201 in JSON |
 | `GET /post/:id` | show | |
-| `GET /post/:id/edit` | edit | formulário |
+| `GET /post/:id/edit` | edit | form |
 | `PUT, PATCH /post/:id` | update | |
 | `DELETE /post/:id` | delete | |
 
-Uma ação com o mesmo nome substitui a padrão. A resposta é JSON quando o
-`Accept` pede JSON, ou quando o corpo é JSON. Erros de validação do service dão
-422, com os erros no template (`errors`) ou no JSON. Um erro do banco vai para
-o log; o cliente vê só "could not save" (em dev, a mensagem).
+An action with the same name replaces the default one. The response is JSON
+when the `Accept` header asks for JSON, or when the body is JSON. Validation
+errors from the service give 422, with the errors in the template (`errors`)
+or in the JSON. A database error goes to the log; the client only sees
+"could not save" (in dev, the message).
 
-`save` e `update` nunca aceitam a chave vinda do formulário. Sem `permit`,
-aceitam os demais campos do model; com `permit`, só os listados. Um model
-com campos que o cliente não pode mudar (`roles`, `user_id`, `price`...)
-precisa de `permit`. O gerador já escreve o `permit` com os campos dados.
+`save` and `update` read the form with `my bind` (in the model's types; an
+unchecked box is 0) and validate it with the model's rules. They never
+accept the key coming from the form. Without `permit`, they accept the other
+fields of the model; with `permit`, only the listed ones. A model with fields
+the client must not change (`roles`, `user_id`, `price`...) needs `permit`.
+The generator already writes `permit` with the given fields.
 
-## Filtros
+## Filters
 
-Os métodos `enter {req}`, `leave {req resp}` e `recover {req err}` valem para
-todas as ações:
+The methods `enter {req}`, `leave {req resp}` and `recover {req err}` apply to
+all actions:
 
-- `enter` devolve o request (que pode ter mudado) ou uma resposta, que encerra
-  ali;
-- `leave` devolve a resposta;
-- `recover` trata um erro da ação e devolve uma resposta.
+- `enter` returns the request (which may have changed) or a response, which
+  ends the request there;
+- `leave` returns the response;
+- `recover` handles an error of the action and returns a response.
 
 ```tcl
 method enter {req} {
   if {[req header $req x-api-key] ne [config get api key]} {
-    return [render -status 401 -text "chave inválida"]
+    return [render -status 401 -text "invalid key"]
   }
   req set $req started [clock milliseconds]
 }
@@ -107,13 +110,14 @@ method leave {req resp} {
 }
 ```
 
-A opção `filters` dá filtros por ação, no lugar desses métodos:
-`ação {proc quando métodos}`, com `*` para todas.
+The `filters` option gives filters per action, instead of these methods:
+`action {proc when methods}`, with `*` for all.
 
-## Herança
+## Inheritance
 
-Um controller pode herdar de outro: as opções, os filtros e os serviços
-injetados se somam. Com `abstract true`, a base não tem rotas próprias.
+A controller can inherit from another: the options, the filters and the
+injected services add up. With `abstract true`, the base has no routes of its
+own.
 
 ```tcl
 oo::class create ShopController {
@@ -121,7 +125,7 @@ oo::class create ShopController {
     abstract true
     inject {CartService}
   }
-  method enter {req} { ... }      ;# o token do carrinho, para todos
+  method enter {req} { ... }      ;# the cart token, for all
 }
 
 oo::class create AdminBase {
@@ -131,48 +135,50 @@ oo::class create AdminBase {
     roles admin
   }
   method enter {req} {
-    set req [next $req]           ;# o enter da base
+    set req [next $req]           ;# the base's enter
     ...
   }
 }
 
 oo::class create AdminController {
   superclass AdminBase
-  Controller { inject {OrderService} }   ;# tem cartService e orderService
+  Controller { inject {OrderService} }   ;# has cartService and orderService
   method index {req} { ... }
 }
 ```
 
-A ordem dos arquivos não importa: uma superclasse definida num arquivo que vem
-depois é resolvida no carregamento.
+The order of the files does not matter: a superclass defined in a file that
+comes later is resolved at load time.
 
-## Respostas
+## Responses
 
 ```tcl
-my render -text hello                       ;# e -html, -json, -status, -headers...
-my render -model {name Ana}                 ;# views/<controller>/<ação>.html
+my render -text hello                       ;# and -html, -json, -status, -headers...
+my render -model {name Ana}                 ;# views/<controller>/<action>.html
 my render -view list -model $ctx            ;# views/<controller>/list.html
 my render -view /shared/list -model $ctx    ;# views/shared/list.html
-my render -tpl-text {Oi {{name}}} -model {name Ana}
-my render -json-entity $post                ;# e -json-entities $lista
+my render -tpl-text {Hi {{name}}} -model {name Ana}
+my render -json-entity $post                ;# and -json-entities $list
 my render -json-data $dict -tpl {id int title str}
-my json {id 1 name Ana} {id int name str}   ;# o mesmo, mais curto
+my json {id 1 name Ana} {id int name str}   ;# the same, shorter
 my redirect /post 303
 my not_found
 ```
 
-Também vale devolver um valor do tfast: `render ...`, `redirect ...`, ou uma
-lista `{status corpo content-type}`.
+Returning a tfast value also works: `render ...`, `redirect ...`, or a list
+`{status body content-type}`.
 
-Os templates recebem o model e mais `controller`, `action`, `base` (o path,
-`/` no `IndexController`), `prefix` (o path sem a barra final, para montar
-`{{prefix}}/{{item.id}}`) e `env`.
+Templates get the model plus `controller`, `action`, `base` (the path, `/` in
+the `IndexController`), `prefix` (the path without the trailing slash, to
+build `{{prefix}}/{{item.id}}`), `env`, the translations (`t`, `locale`,
+`locales`) and the CSRF token (`csrf_token`, `csrf_field`). See
+[Views and templates](views.md#what-templates-get).
 
 ### view_context
 
-Um método `view_context {req}` devolve um dict que vai para todos os templates
-do controller (e das subclasses). Serve para o que o layout mostra em toda
-página:
+A `view_context {req}` method returns a dict that goes to every template of
+the controller (and of its subclasses). It is meant for what the layout shows
+on every page:
 
 ```tcl
 method view_context {req} {
@@ -182,55 +188,85 @@ method view_context {req} {
 }
 ```
 
-## Request
+## Translations
 
-Os comandos `req` e `resp` são do tfast:
+`my t key ?args?` translates a key of the messages of the current locale
+(`app/i18n/<locale>.yaml`), the same as `::trails::i18n::t`:
 
 ```tcl
-req param $req id ?padrão?      ;# rota, formulário ou query
-req query $req ?nome?
-req form $req ?nome?
+my t cart.empty
+my t cart.items -count 3          ;# the plural form
+my t greeting name Ana            ;# "Hello, {name}"
+```
+
+A key that is not found is returned as it is. See
+[Internationalization](i18n.md).
+
+## Session and flash
+
+`my session get|set|unset|...` reads and writes the session of the visitor,
+and `my flash key message` leaves a message for the next page (after a
+redirect); see [Sessions and flash](sessions.md).
+
+```tcl
+method save {req} {
+  my session set last_search [req query $req q]
+  my flash notice "Saved"
+  my redirect [my base] 303
+}
+```
+
+## Request
+
+The `req` and `resp` commands come from tfast:
+
+```tcl
+req param $req id ?default?     ;# route, form or query
+req query $req ?name?
+req form $req ?name?
 req files $req                  ;# uploads: dicts {name filename type data}
 req json $req
 req header $req accept
-req cookies $req nome ?padrão?
-req get $req user               ;# valores postos por filtros (req set)
-resp cookie $resp nome valor -maxage S -httponly 1 -samesite Lax -path /
-resp header $resp nome valor
+req cookies $req name ?default?
+req get $req user               ;# values set by filters (req set)
+resp cookie $resp name value -maxage S -httponly 1 -samesite Lax -path /
+resp header $resp name value
 ```
 
-E os métodos do controller:
+And the controller methods:
 
-| Método | |
+| Method | |
 |---|---|
-| `my param req nome ?padrão?` | `req param` |
-| `my input req` | o formulário ou o JSON, sem `_method` |
-| `my wants_json req` | o cliente quer JSON? |
-| `my service ?Nome?` | o service do controller, ou outro pelo nome |
-| `my mailer Nome` | um mailer |
-| `my domain` | a classe do model |
-| `my action`, `my request`, `my base` | a ação, o request e o path atuais |
+| `my param req name ?default?` | `req param` |
+| `my input req` | the form or the JSON, without `_method` |
+| `my bind req ?-permit L? ?-model C? ?-into E?` | the model's fields, in their types (see [Forms and validation](forms.md)) |
+| `my wants_json req` | does the client want JSON? |
+| `my t key ?args?` | a translated message (see [Internationalization](i18n.md)) |
+| `my service ?Name?` | the controller's service, or another one by name |
+| `my mailer Name` | a mailer |
+| `my domain` | the model class |
+| `my action`, `my request`, `my base` | the current action, request and path |
 
-## Upload de arquivos
+## File uploads
 
 ```tcl
 method save {req} {
   foreach f [req files $req] {
     if {[dict get $f name] eq "image" && [dict get $f filename] ne ""} {
       set type [dict get $f type]           ;# image/png...
-      set data [dict get $f data]           ;# os bytes
+      set data [dict get $f data]           ;# the bytes
       ...
     }
   }
 }
 ```
 
-O formulário precisa de `enctype="multipart/form-data"`. O corpo pode ter até
-64 MB; valide o tipo e o tamanho antes de gravar. O exemplo da loja grava as
-imagens em `./data/uploads/products` e as serve com `web.public.assets`.
+The form needs `enctype="multipart/form-data"`. The body can be up to 64 MB;
+validate the type and the size before saving. The shop example saves the
+images in `./data/uploads/products` and serves them with `web.public.assets`.
 
-## Uma instância por worker
+## One instance per worker
 
-Cada worker tem uma instância de cada controller, que atende uma requisição
-por vez. Variáveis da instância duram entre requisições: não guarde nelas
-dados de um usuário.
+Each worker has one instance of each controller, which handles one request at
+a time. Instance variables last between requests: do not keep a user's data
+in them.

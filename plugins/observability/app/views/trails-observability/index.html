@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="{{locale}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="obs-data" content="{{path}}/data">
+  <title>{{t.observability.title}}</title>
+  <link rel="stylesheet" href="/public/trails-observability/observability.css">
+</head>
+<body>
+  <header>
+    <strong>{{t.observability.title}}</strong>
+    <span class="env env-{{env}}">{{env}}</span>
+    <span id="updated" class="muted"></span>
+    <a class="muted" href="{{metrics}}">Prometheus</a>
+  </header>
+  <main>
+    <section class="cards">
+      <div class="card"><div class="n" id="rps">–</div><div class="l">{{t.observability.rps}}</div></div>
+      <div class="card"><div class="n" id="requests">–</div><div class="l">{{t.observability.requests}}</div></div>
+      <div class="card"><div class="n" id="errors">–</div><div class="l">{{t.observability.errors}}</div></div>
+      <div class="card"><div class="n" id="inflight">–</div><div class="l">{{t.observability.inflight}}</div></div>
+      <div class="card"><div class="n" id="sql">–</div><div class="l">{{t.observability.sql}}</div></div>
+      <div class="card"><div class="n" id="mails">–</div><div class="l">{{t.observability.mails}}</div></div>
+      <div class="card"><div class="n" id="rss">–</div><div class="l">{{t.observability.memory}}</div></div>
+      <div class="card"><div class="n" id="uptime">–</div><div class="l">{{t.observability.uptime}}</div></div>
+    </section>
+    <h2>{{t.observability.routes}}</h2>
+    <table>
+      <thead><tr><th>{{t.observability.route}}</th><th>{{t.observability.count}}</th><th>{{t.observability.rate}}</th>
+        <th>{{t.observability.errors}}</th><th>avg ms</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th></tr></thead>
+      <tbody id="routes"></tbody>
+    </table>
+    <h2>{{t.observability.jobs}}</h2>
+    <table>
+      <thead><tr><th>Job</th><th>{{t.observability.done}}</th><th>{{t.observability.failed}}</th><th>avg ms</th></tr></thead>
+      <tbody id="jobs"></tbody>
+    </table>
+    <p class="muted">{{t.observability.note}}</p>
+  </main>
+  <script src="/public/trails-observability/observability.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+welcome:
+  title: "Bem-vindo ao @@TITLE@@"
+  lead: "Sua aplicação Trails está no ar."
+  next: "Próximos passos"
+  edit: "Mude esta página:"
+  scaffold: "Crie um model com suas páginas e sua tabela:"
+  test: "Rode os testes:"
+  routes: "Veja as rotas:"
+errors:
+  not_found: "Esta página não existe."
+  other: "Algo deu errado."
+  home: "Voltar ao início"

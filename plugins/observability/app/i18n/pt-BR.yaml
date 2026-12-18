@@ -1,0 +1,18 @@
+observability:
+  title: Observabilidade
+  rps: requisições/s
+  requests: requisições
+  errors: erros (5xx)
+  inflight: em andamento
+  sql: consultas SQL
+  mails: e-mails
+  memory: memória
+  uptime: no ar há
+  routes: Rotas
+  route: Rota
+  count: Requisições
+  rate: Taxa
+  jobs: Jobs
+  done: Feitos
+  failed: Falhas
+  note: Os números são deste processo, desde que ele subiu. Os percentis são o limite de uma faixa do histograma.

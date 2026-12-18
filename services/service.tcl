@@ -105,14 +105,14 @@ namespace eval ::trails::services {
     # that can have other keys, as a form)
     method build {values} {
       set cls [my domain]
-      $cls new {*}[::trails::domain::pick $cls $values]
+      $cls new {*}[::trails::domain::bind $cls $values]
     }
 
     # Save a new entity made from values. Returns the entity
     method create {values} {
       set entity [my build $values]
       try {
-        my validate $entity
+        my check $entity
         $entity save
       } on error {err opts} {
         $entity destroy
@@ -127,8 +127,8 @@ namespace eval ::trails::services {
       set entity [my get $id]
       if {$entity eq ""} { return "" }
       try {
-        $entity props {*}[::trails::domain::pick [my domain] $values]
-        my validate $entity
+        $entity props {*}[::trails::domain::bind [my domain] $values]
+        my check $entity
         $entity save
       } on error {err opts} {
         $entity destroy
@@ -150,13 +150,28 @@ namespace eval ::trails::services {
     }
 
     method save {entity} {
-      my validate $entity
+      my check $entity
       $entity save
       return $entity
     }
 
-    # Override to check an entity before it is saved: raise an error with
-    # the errorcode {TRAILS VALIDATION} and a dict {field message ...}
+    # The rules of the model (validate of ActiveRecord, and the types of
+    # its fields), then the method validate: TRAILS VALIDATION with the
+    # errors of both, one message for each field
+    method check {entity} {
+      set errors [::trails::validation::check_entity $entity]
+      try {
+        my validate $entity
+      } trap {TRAILS VALIDATION} {err opts} {
+        set errors [dict merge [lindex [dict get $opts -errorcode] 2] $errors]
+      }
+      if {[dict size $errors]} {
+        ::trails::services::invalid $errors
+      }
+    }
+
+    # Override to check an entity before it is saved, besides the rules of
+    # the model: ::trails::services::invalid {field message ...}
     method validate {entity} {}
 
     # Run the body in a transaction, in the caller's scope

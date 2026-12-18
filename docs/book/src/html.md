@@ -1,7 +1,7 @@
-# HTML em Tcl
+# HTML in Tcl
 
-Para quem prefere não usar templates, `::trails::html` tem um comando para cada
-tag. Ele já está disponível nos controllers e em `app/views/*.tcl`.
+For those who prefer not to use templates, `::trails::html` has a command for
+each tag. It is already available in controllers and in `app/views/*.tcl`.
 
 ```tcl
 method index {req} {
@@ -17,46 +17,50 @@ method index {req} {
 }
 ```
 
-## Regras
+## Rules
 
 ```
-tag ?-atributo valor ...? ?- texto?
-tag ?-atributo valor ...? ?script?
+tag ?-attribute value ...? ?- text?
+tag ?-attribute value ...? ?script?
 ```
 
-- `- texto` é o conteúdo, escapado.
-- Um script roda no escopo de quem chamou: variáveis, laços e comandos
-  funcionam normalmente. As tags chamadas dentro dele entram na tag de fora.
-- Uma tag chamada sozinha devolve o seu HTML.
-- Os valores dos atributos são escapados.
-- Atributos booleanos (`checked`, `disabled`, `selected`, `required`...) saem
-  sem valor quando verdadeiros e somem quando falsos:
+- `- text` is the content, escaped.
+- A script runs in the caller's scope: variables, loops and commands work as
+  usual. The tags called inside it go into the outer tag.
+- A tag called on its own returns its HTML.
+- Attribute values are escaped.
+- Boolean attributes (`checked`, `disabled`, `selected`, `required`...) are
+  written without a value when true and left out when false:
   `input -type checkbox -checked $ok`.
-- Um atributo vazio some, menos `value`, `alt`, `data-*` e `aria-*`.
+- An empty attribute is left out, except `value`, `alt`, `data-*` and
+  `aria-*`.
 
-| Comando | |
+| Command | |
 |---|---|
-| `t texto ...` | texto escapado, no meio de outras tags |
-| `raw html` | HTML como está |
-| `comment texto` | `<!-- -->` |
-| `capture script` | o HTML de um script, dentro de outro |
-| `document ?-title -lang -css -js -head -body-attrs? script` | a página inteira |
-| `tag nome ...` | uma tag sem comando próprio (`source`, `time`, que já são comandos Tcl) |
-| `csrf req` | o input escondido com o token CSRF da requisição, num `form` |
+| `t text ...` | escaped text, in between other tags |
+| `raw html` | HTML as it is |
+| `comment text` | `<!-- -->` |
+| `capture script` | the HTML of a script, inside another one |
+| `document ?-title -lang -css -js -head -body-attrs? script` | the whole page |
+| `tag name ...` | a tag without its own command (`source`, `time`, which are already Tcl commands) |
+| `csrf req` | the hidden input with the request's CSRF token, in a `form` |
 
 ```tcl
-p { t "Leia "; a -href /docs - "a documentação"; t " antes." }
+p { t "Read "; a -href /docs - "the documentation"; t " first." }
 ```
+
+The `t` command here writes text; to translate a key in a controller, use
+`my t` (see [Internationalization](i18n.md)).
 
 ## Layout
 
-Um layout é uma proc:
+A layout is a proc:
 
 ```tcl
 # app/views/layout.tcl
 proc ::layout {title body} {
   document -title $title -css /public/app.css {
-    nav { a -href / - Início }
+    nav { a -href / - Home }
     main { uplevel 1 $body }
   }
 }
@@ -68,11 +72,11 @@ my render -html [::layout Posts {
 }]
 ```
 
-## Dentro de um template
+## Inside a template
 
-`capture` gera um pedaço de HTML que pode ir para um template com `|safe`. O
-painel do admin da loja de exemplo faz assim: os cartões e a tabela em Tcl,
-dentro do layout dos templates.
+`capture` generates a piece of HTML that can go into a template with `|safe`.
+The admin panel of the example shop does this: the cards and the table in
+Tcl, inside the templates' layout.
 
 ```tcl
 method index {req} {

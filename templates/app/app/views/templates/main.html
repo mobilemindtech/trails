@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="{{locale}}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}@@TITLE@@{% endblock %}</title>
+    <link rel="stylesheet" href="/public/css/app.css">
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">@@TITLE@@</a>
+      <nav class="langs">
+{% for l in locales %}
+        <a href="?lang={{l}}">{{l}}</a>
+{% endfor %}
+      </nav>
+    </header>
+    <main>
+{% if flash.notice %}
+      <p class="flash notice" role="status">{{flash.notice}}</p>
+{% endif %}
+{% if flash.alert %}
+      <p class="flash alert" role="alert">{{flash.alert}}</p>
+{% endif %}
+{% block body %}{% endblock %}
+    </main>
+  </body>
+</html>

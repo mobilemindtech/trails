@@ -68,6 +68,10 @@ namespace eval ::trails::filters {
     if {[string match text/html* [dict get $resp ctype]] || [dict get $resp kind] ne "text"} {
       return $resp
     }
+    # a JSON the application made (an API, /ready) stays as it is
+    if {[string match *json* [string tolower [dict get $resp ctype]]]} {
+      return $resp
+    }
     set accept [string tolower [::tfast::req header $req accept]]
     if {[string match *json* $accept] && ![string match *html* $accept]} {
       return $resp
@@ -87,8 +91,14 @@ namespace eval ::trails::filters {
     if {[config is_dev]} {
       dict set ctx error [dict get $resp error]
     }
+    # the language of the request (the page of a route that does not exist
+    # did not go by the middleware of i18n)
+    set locale [::trails::i18n::negotiate $req]
+    dict set ctx locale $locale
+    dict set ctx locales [::trails::i18n::locales]
+    dict set ctx t [::trails::i18n::tree $locale]
     try {
-      set html [::trails::views::render_file $file $ctx]
+      set html [::trails::i18n::with $locale [list ::trails::views::render_file $file $ctx]]
     } on error {err} {
       return $resp
     }

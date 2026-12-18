@@ -3,7 +3,8 @@
 #   make deps          clone the dependencies into $(DEPS_DIR)
 #   make check-deps    check the required packages
 #   make test          run the test suite (TEST=glob: some files)
-#   make install       install into $(DESTDIR)$(LIBDIR)/trails
+#   make install       install into $(DESTDIR)$(LIBDIR)/trails, and the
+#                      command trails into $(DESTDIR)$(BINDIR)
 #   make uninstall     remove the installed package
 #
 # Variables:
@@ -21,11 +22,12 @@ LIBDIR   ?= $(shell echo 'puts [info library]' | $(TCLSH))
 DESTDIR  ?=
 DEPS_DIR ?= .deps
 TEST     ?=
+BINDIR   ?= /usr/local/bin
 
 PACKAGE := trails
 VERSION := $(shell sed -n 's/.*ifneeded trails \([0-9.]*\).*/\1/p' pkgIndex.tcl)
 SOURCES := pkgIndex.tcl trails.tcl template_generator.tcl
-DIRS    := auth configs controllers csrf database dev di domain filters html jobs lifecycle mail services testing templates views
+DIRS    := auth bin configs controllers create csrf database i18n dev di domain filters html jobs lifecycle mail plugins services session testing templates validation views
 DOCS    := Readme.md $(wildcard LICENSE)
 
 GITHUB := https://github.com/mobilemindtech
@@ -48,7 +50,7 @@ help:
 	@echo "  clean-deps   remove $(DEPS_DIR)"
 	@echo "  check-deps   check that the required Tcl packages are available"
 	@echo "  test         run the test suite (TEST=html.test for some files)"
-	@echo "  install      install into $(INSTALL_DIR)"
+	@echo "  install      install into $(INSTALL_DIR) and $(BINDIR)/trails"
 	@echo "  uninstall    remove $(INSTALL_DIR)"
 	@echo "  version      print the package version"
 	@echo ""
@@ -97,13 +99,17 @@ install:
 	install -d "$(INSTALL_DIR)"
 	install -m 644 $(SOURCES) $(DOCS) "$(INSTALL_DIR)"
 	cp -R $(DIRS) "$(INSTALL_DIR)"
-	@echo "$(PACKAGE) $(VERSION) installed in $(INSTALL_DIR)"
+	install -d "$(DESTDIR)$(BINDIR)"
+	printf '#!/bin/sh\nexec %s "%s" "$$@"\n' "$(TCLSH)" "$(LIBDIR)/$(PACKAGE)/bin/trails" > "$(DESTDIR)$(BINDIR)/trails"
+	chmod 755 "$(DESTDIR)$(BINDIR)/trails"
+	@echo "$(PACKAGE) $(VERSION) installed in $(INSTALL_DIR), the command in $(DESTDIR)$(BINDIR)/trails"
 
 uninstall:
 	@test -n "$(LIBDIR)" || { echo "could not detect LIBDIR, set it: make uninstall LIBDIR=..."; exit 1; }
 	@if [ -f "$(INSTALL_DIR)/trails.tcl" ]; then \
 	  rm -f $(addprefix "$(INSTALL_DIR)"/,$(SOURCES) Readme.md LICENSE); \
 	  rm -rf $(addprefix "$(INSTALL_DIR)"/,$(DIRS)); \
+	  rm -f "$(DESTDIR)$(BINDIR)/trails"; \
 	  rmdir "$(INSTALL_DIR)" 2>/dev/null || echo "$(INSTALL_DIR) not empty, kept"; \
 	  echo "$(PACKAGE) removed from $(INSTALL_DIR)"; \
 	else \

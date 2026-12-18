@@ -216,6 +216,38 @@ method save {req} {
 }
 ```
 
+## Pagination
+
+`my paginate $req SOURCE ?where? ?params? ?options?` gives the page the
+request asks for (`?page=3`, and `?per=50` up to `web.pagination.max_per`) of
+a model or a service:
+
+```tcl
+method index {req} {
+  set page [my paginate $req ::domain::Product {active = 1} {} -orderby {name}]
+  my render -model [dict create page $page]
+}
+```
+
+```html
+{% for p in page.items %}<li>{{p.name}}</li>{% endfor %}
+{{page|pager|safe}}
+```
+
+The result has `items` (dicts of the entities; with `-objects 1`, the
+entities, to be destroyed), `total`, `page`, `per`, `pages`, and for links of
+your own: `prev_url`, `next_url`, `first`, `last` and `links` (each
+`{number url current gap}`: the first page, the last, and the ones near the
+current; `gap 1` is a "..."). The URLs keep the other parameters of the
+query. `-per N` changes the default of `web.pagination.per` (20).
+
+The scaffold pages its index (with `X-Total-Count` in JSON).
+
+## Cache
+
+`my cache fetch key ttl {script}` and the other commands of the
+[cache](cache.md); the script runs in the action.
+
 ## Request
 
 The `req` and `resp` commands come from tfast:

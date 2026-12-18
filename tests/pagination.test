@@ -1,0 +1,48 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+::trails::testing::boot
+namespace import ::trails::testing::*
+
+proc body {r} { string trim [dict get $r body] }
+proc notes {n} {
+  ::trails::testing::reset_database
+  for {set i 1} {$i <= $n} {incr i} {
+    [::domain::Note new title [format n%02d $i] stars [expr {$i % 5}] done 0] save
+  }
+}
+proc fakereq {path query} { dict create path $path query $query }
+
+test page_of_request {page and per; per only up to max_per} -body {
+  list [::trails::pagination::of [fakereq / {}]] [::trails::pagination::of [fakereq / {page 3 per 5}]] \
+    [::trails::pagination::of [fakereq / {page x per 9999}]] [::trails::pagination::of [fakereq / {page -2 per 0}] 7]
+} -result {{1 20} {3 5} {1 100} {1 7}}
+
+test page_links {near the current one, gaps, the query kept} -body {
+  set r [::trails::pagination::links [fakereq /p {q {a b} page 6}] {page 6 pages 12 total 120 per 10 items {}}]
+  list [lmap l [dict get $r links] { expr {[dict get $l gap] ? "..." : [dict get $l current] ? "\[[dict get $l number]\]" : [dict get $l number]} }] \
+    [dict get $r prev_url] [dict get $r next_url] [dict get [lindex [dict get $r links] 0] url] [dict get $r first] [dict get $r last]
+} -result {{1 ... 4 5 {[6]} 7 8 ... 12} /p?q=a%20b&page=5 /p?q=a%20b&page=7 /p?q=a%20b 0 0}
+
+test page_model {a model: dicts; the filter where and its params} -setup { notes 25 } -body {
+  set r [::trails::pagination::page [fakereq /n {page 2 per 4}] ::domain::Note {stars >= :s} {s 1} -orderby {title}]
+  list [dict get $r total] [dict get $r pages] [dict get $r page] [lmap it [dict get $r items] { dict get $it title }]
+} -result {20 5 2 {n06 n07 n08 n09}}
+
+test page_scaffold {the scaffold index pages, with the pager; JSON with the total} -setup { notes 45 } -body {
+  set a [request GET /note]
+  set b [request GET /note?page=3]
+  set j [request GET /note?page=2&per=40 -accept application/json]
+  list [regexp {\[n20\]} [body $a]] [regexp {\[n21\]} [body $a]] [regexp {3/3} [body $b]] \
+    [regexp {class="pagination"} [body $a]] [regexp {href="/note\?page=2"} [body $a]] \
+    [regexp {aria-current="page"><span class="page-link">3<} [body $b]] \
+    [regexp -all {"title"} [dict get $j body]] [::trails::testing::header $j x-total-count]
+} -result {1 0 1 1 1 1 5 45}
+
+test pager_escape {the URLs are escaped; one page: nothing} -body {
+  set r [::trails::pagination::links [fakereq /p {q {"><script>}}] {page 1 pages 2 total 2 per 1 items {}}]
+  list [string match *<script>* [::trails::pagination::pager $r]] \
+    [::trails::pagination::pager {page 1 pages 1 total 0 per 20 items {} links {}}]
+} -result {0 {}}
+
+cleanupTests

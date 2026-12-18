@@ -13,7 +13,7 @@
 #   min_password: 8
 #   login_rate: 10 60             # tries per seconds from one address
 #   login_view: login.html        # template of the login page (else a default one)
-#   messages:                     # of the login page: invalid, inactive, otp
+#   messages:                     # of the login page: invalid, inactive, otp, locked, unconfirmed
 #     invalid: invalid username or password
 #   rules:                        # paths and the roles they need
 #     - path: /admin
@@ -83,22 +83,33 @@ namespace eval ::trails::auth {
   }
 
   # Check username, password and, when the user has a TOTP secret, the
-  # code. Returns {ok USER} or {error REASON}: REASON is invalid, inactive
-  # or otp (a code is needed or wrong). The USER must be destroyed
+  # code. Returns {ok USER} or {error REASON}: REASON is invalid, locked
+  # (too many wrong passwords), inactive, unconfirmed (the e-mail, with
+  # auth.confirm_email) or otp (a code is needed or wrong). The USER must
+  # be destroyed
   proc login_user {username password {otp ""}} {
+    if {[::trails::auth::account::locked? $username]} {
+      return {error locked}
+    }
     set user [find_user $username]
     if {$user eq ""} {
       # the same time as a wrong password
       ::trails::auth::password::verify $password [Dummy]
+      ::trails::auth::account::failed $username
       return {error invalid}
     }
     if {![::trails::auth::password::verify $password [$user prop password]]} {
       $user destroy
+      ::trails::auth::account::failed $username
       return {error invalid}
     }
     if {![active? $user]} {
       $user destroy
       return {error inactive}
+    }
+    if {![::trails::auth::account::confirmed? $user]} {
+      $user destroy
+      return {error unconfirmed}
     }
     if {[has_field totp_secret] && [$user prop totp_secret] ne ""} {
       if {![use_totp $user $otp]} {
@@ -106,6 +117,7 @@ namespace eval ::trails::auth {
         return {error otp}
       }
     }
+    ::trails::auth::account::succeeded $username
     if {[::trails::auth::password::outdated [$user prop password]]} {
       $user prop password [::trails::auth::password::hash $password]
       $user save
@@ -329,6 +341,7 @@ namespace eval ::trails::auth {
       ::tfast::tfast post $logout {req { ::trails::auth::logout_action $req }}
       lappend routes [dict create methods post path $logout action logout controller {} roles {}]
     }
+    lappend routes {*}[::trails::auth::account::configure]
     return $routes
   }
 
@@ -417,7 +430,8 @@ namespace eval ::trails::auth {
     lassign [login_user $username $password $otp] status user
     if {$status ne "ok"} {
       set msgs [dict merge [dict create invalid [::trails::i18n::t auth.invalid] inactive [::trails::i18n::t auth.inactive] \
-                              otp [::trails::i18n::t auth.code]] [cfg messages {}]]
+                              otp [::trails::i18n::t auth.code] locked [::trails::i18n::t auth.locked] \
+                              unconfirmed [::trails::i18n::t auth.unconfirmed]] [cfg messages {}]]
       set msg [dict get $msgs $user]
       if {$json} {
         return [::tfast::render -status 401 -json [::sjson::encode dict [dict create error $msg otp [expr {$user eq "otp"}]] -tpl {error str otp bool} -indent false]]

@@ -46,7 +46,7 @@ test create_app_runs {its tests pass; and with a scaffold} -constraints {notRoot
   lassign [app_cmd $dir test] rc1 out1
   lassign [app_cmd $dir generate scaffold Post title:string body:text] rc2 out2
   lassign [app_cmd $dir test] rc3 out3
-  list $rc1 [regexp {all:\s+Total\s+3\s+Passed\s+3} $out1] $rc2 $rc3 [regexp {Failed\s+0} $out3]
+  list $rc1 [regexp {all:\s+Total\s+4\s+Passed\s+4} $out1] $rc2 $rc3 [regexp {Failed\s+0} $out3]
 } -result {0 1 0 0 1}
 
 file delete -force $::tmp

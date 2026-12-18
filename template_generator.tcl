@@ -220,7 +220,7 @@ namespace eval ::trails::template::generator {
       if {$t eq "datetime" && [dict get $m driver] eq "postgres"} { set sql timestamp }
       lappend cols "  ${f}_ $sql"
     }
-    write $m $file "-- [dict get $m Name]\ncreate table $table (\n[join $cols ,\n]\n);\n"
+    write $m $file "-- [dict get $m Name]\ncreate table $table (\n[join $cols ,\n]\n);\n\n-- down\ndrop table $table;\n"
   }
 
   # The model of the users of auth (::domain::User) and its migration
@@ -258,7 +258,8 @@ namespace eval ::trails::template::generator {
       "  totp_step_ bigint," \
       "  session_version_ integer not null default 0" \
       ");" \
-      "create unique index app_user_username on app_user (username_);" ""] \n]
+      "create unique index app_user_username on app_user (username_);" "" \
+      "-- down" "drop table app_user;" ""] \n]
     puts "::> add to app/conf/application.yaml:\n\nauth:\n  enabled: true\n  secret: \${AUTH_SECRET}\n\n::> then: ./app.tcl migrate; ./app.tcl user add NAME -roles admin"
   }
 

@@ -27,7 +27,7 @@ BINDIR   ?= /usr/local/bin
 PACKAGE := trails
 VERSION := $(shell sed -n 's/.*ifneeded trails \([0-9.]*\).*/\1/p' pkgIndex.tcl)
 SOURCES := pkgIndex.tcl trails.tcl template_generator.tcl
-DIRS    := auth bin configs controllers create csrf database i18n dev di domain filters html jobs lifecycle mail plugins services session testing templates validation views
+DIRS    := auth bin configs controllers create csrf database i18n dev di domain filters html jobs lifecycle mail plugins services session cache assets pubsub pagination testing templates validation views
 DOCS    := Readme.md $(wildcard LICENSE)
 
 GITHUB := https://github.com/mobilemindtech

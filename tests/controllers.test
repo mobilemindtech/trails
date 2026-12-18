@@ -164,7 +164,9 @@ test scaffold_html {} -setup {
   list [st $a] $loc [body $b] [st $c] [body $d] [body $e] [st $f] [hdr $f location] [st $g]
 } -result {303 /note/1 {show
 first} 303 {index
-[changed]} {edit
+[changed]
+
+1/1} {edit
 changed} 303 /note 404}
 
 test scaffold_validation_html {} -setup {

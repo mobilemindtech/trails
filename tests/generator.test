@@ -34,7 +34,23 @@ create table blog_post (
   views_ integer,
   published_ boolean,
   score_ double precision
-);}
+);
+
+-- down
+drop table blog_post;}
+
+test generate_migration_rollback {the migration is applied and undone} -body {
+  in_gdir {
+    set ds [::tcldb::db::DataSource new driver sqlite3 pool_size 1 connection_args [list [file normalize gen-test.db]]]
+    set r [list [::tcldb::migrations::run app/migrations $ds]]
+    lappend r [llength [$ds select {select name from sqlite_master where name = 'blog_post'}]]
+    lappend r [::tcldb::migrations::rollback app/migrations 1 $ds]
+    lappend r [llength [$ds select {select name from sqlite_master where name = 'blog_post'}]]
+    $ds destroy
+    file delete gen-test.db
+    set r
+  }
+} -result {1 1 1 0}
 
 test generate_domain_loads {the generated model is a valid model of tcldb} -body {
   in_gdir {

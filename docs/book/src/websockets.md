@@ -52,18 +52,63 @@ example).
 | Method | |
 |---|---|
 | `my send sock data ?text\|binary?` | to one client; 0 if it has already closed |
-| `my broadcast data ?type? ?except?` | to all clients of the controller |
+| `my broadcast data ?type? ?except?` | to all clients of the controller, in every worker; returns how many of this worker got it |
+| `my join_room sock room`, `my leave_room sock room` | a client in a room (a chat room, the page of an order); a client that closes leaves its rooms |
+| `my broadcast_room room data ?type? ?except?` | to the clients in the room, in every worker |
+| `my rooms ?sock?`, `my room_sockets room` | the rooms (of a client), the clients of a room, in this worker |
 | `my sockets` | the open clients |
 | `my socket_info sock ?key?` | the `info` of the opening |
 | `my socket_user sock` | the user (with auth), or `""` |
 | `my close_socket sock ?code? ?reason?` | closes |
 
-## Several workers
+## Several workers and processes
 
-Each worker has its own sockets: `broadcast` only reaches the clients of that
-worker. To talk to all of them, pass the message through the other workers
-(with `tsv`, Tcl's shared thread variables) or through a database, or run with
-`workers: 1`.
+Each worker (a thread) has its own clients: `sockets`, `rooms` and
+`socket_info` see those of the worker. `broadcast` and `broadcast_room` reach
+all of them: the message goes to the other workers through the
+[pubsub](#pubsub). With several processes (several machines behind a load
+balancer), use `pubsub.store: redis` and every process gets it.
+
+```tcl
+method on_message {sock text} {
+  set d [::sjson::parse $text]
+  switch [dict get $d type] {
+    join { my join_room $sock room:[dict get $d room] }
+    say  { my broadcast_room room:[dict get $d room] $text }
+  }
+}
+```
+
+From outside the controller (a job, a service, another controller):
+
+```tcl
+::trails::controllers::ws_broadcast ChatController $json ?-room room:7? ?-type text?
+```
+
+## Pubsub
+
+`::trails::pubsub` passes messages among the workers of the process and,
+with Redis, among processes. The websockets use it; an application can too
+(a cache to make stale in every process, a setting that changed):
+
+```yaml
+pubsub:
+  store: process         # process (default) or redis
+  redis: {host: localhost, port: 6379, password: "", db: 0, prefix: "trails:pubsub:"}
+```
+
+```tcl
+::trails::pubsub::subscribe settings {apply {{topic message} { ::myapp::reload $message }}}
+::trails::pubsub::publish settings {currency BRL}
+```
+
+A subscriber runs in the thread (worker) that subscribed, for every message
+published after that, the ones of its own worker too. Delivery is
+asynchronous and at most once: a process that is not connected to Redis at
+that moment does not get the message (Redis does not keep them). With Redis,
+one thread of each process listens (`PSUBSCRIBE`) and connects again every
+second when the connection fails; `::trails::pubsub::wait_ready` waits for it
+(tests, a start that must not lose the first messages).
 
 ## Security
 

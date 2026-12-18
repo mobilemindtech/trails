@@ -9,6 +9,10 @@ test index_page_pt {the language by ?lang=} -body {
   string match "*Bem-vindo*" [dict get [request GET /?lang=pt-BR] body]
 } -result 1
 
+test assets_versioned {the CSS with the version of its content} -body {
+  regexp {/public/css/app.css\?v=[0-9a-f]{10}} [dict get [request GET /] body]
+} -result 1
+
 test not_found {} -body {
   dict get [request GET /nothing/here] status
 } -result 404

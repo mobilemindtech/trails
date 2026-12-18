@@ -49,9 +49,12 @@ The default engine is [SimpleTemplater](https://github.com/mobilemindtech/tcl-si
 - `{{a.b}}` reads the key `b` of the dict `a`; `{{list.0}}`, an item of a
   list.
 - `if` accepts `== != < > <= >= in ni` and `not`.
-- The tags `{% for %}`, `{% if %}`, `{% else %}` and `{% end... %}` must be on
-  their own lines: an inline `{% for %}...{% endfor %}` is not supported.
+- The tags can be anywhere in a line, several in one line:
+  `<p>{% for t in tags %}<span>{{t}}</span> {% endfor %}</p>`. A tag alone in
+  its line leaves no line in the page.
+- A value can be a string, for its filters: `{{"css/app.css"|asset}}`.
 - Values are escaped; `|safe` turns that off for trusted HTML.
+- `{% elif %}` does not exist: use an `{% if %}` in the `{% else %}`.
 
 ## Layouts and includes
 
@@ -90,6 +93,8 @@ template can extend another that also extends one: a `simple.html` extends
 - `t`, the tree of translations of the current locale
   (`{{t.welcome.title}}`), `locale` (the locale of the request) and
   `locales` (those the site offers; see [Internationalization](i18n.md));
+- the filters `asset`, `integrity` ([Assets](#assets)) and `pager`
+  ([Pages of a list](#pages-of-a-list));
 - `flash`, the messages of the [flash](sessions.md#flash)
   (`{{flash.notice}}`);
 - the dict of `view_context`, when the controller has that method
@@ -122,6 +127,49 @@ method show {req} {
   my render -model [dict create product [$productService view $p]]
 }
 ```
+
+## Assets
+
+The filter `asset` gives the URL of a file of `/public` with a version, the
+start of the hash of its content:
+
+```html
+<link rel="stylesheet" href="{{"css/app.css"|asset}}">
+<!-- /public/css/app.css?v=3f2a9c01d4 -->
+<script src="{{"js/app.js"|asset}}" integrity="{{"js/app.js"|integrity}}"></script>
+```
+
+An answer of `/public` asked with the version of the file it serves goes with
+`Cache-Control: public, max-age=31536000, immutable`: the browser keeps it
+for a year and does not even ask again. A new content gives a new version,
+so a new URL. Without the version (or with an old one), the files are served
+as before, with `ETag` and `Last-Modified`.
+
+```yaml
+web:
+  assets:
+    host: https://cdn.example.com   # a CDN in front of /public
+    max_age: 31536000
+```
+
+`integrity` gives `sha256-...`, for
+[Subresource Integrity](https://developer.mozilla.org/docs/Web/Security/Subresource_Integrity).
+In code: `::trails::assets::path css/app.css` (`my asset css/app.css` in a
+controller). A file that is not found keeps its URL without a version, and
+a warning in dev.
+
+## Pages of a list
+
+The filter `pager` makes the links of a page of
+[pagination](controllers.md#pagination):
+
+```html
+{% for p in page.items %}<li>{{p.name}}</li>{% endfor %}
+{{page|pager|safe}}
+```
+
+It writes Bootstrap's classes (`pagination`, `page-item`, `page-link`), and
+nothing when there is only one page.
 
 ## Error pages
 

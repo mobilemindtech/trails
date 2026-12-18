@@ -14,6 +14,7 @@
 - [Forms and validation](forms.md)
 - [Dependency injection](dependency-injection.md)
 - [Sessions and flash](sessions.md)
+- [Cache](cache.md)
 - [Authentication and roles](auth.md)
 - [Internationalization](i18n.md)
 - [Websockets](websockets.md)

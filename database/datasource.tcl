@@ -138,6 +138,26 @@ namespace eval ::trails::database {
     return $applied
   }
 
+  # Undo the last steps migrations (the part after "-- down" of each).
+  # Returns the versions undone
+  proc rollback {{steps 1}} {
+    variable log
+    if {![string is integer -strict $steps] || $steps < 1} {
+      return -code error -errorcode {TRAILS MIGRATION} "rollback: steps must be a positive integer"
+    }
+    set undone [::tcldb::migrations::rollback [migrations_dir] $steps]
+    if {[llength $undone]} {
+      ${log}::info "migrations undone: [join $undone {, }]"
+    }
+    return $undone
+  }
+
+  # {version file applied down} of each migration
+  proc migration_status {} {
+    if {![file isdirectory [migrations_dir]]} { return {} }
+    ::tcldb::migrations::status [migrations_dir]
+  }
+
   proc auto_migrate? {} {
     set s [settings]
     expr {$s ne "" && [string is true -strict [dict get $s auto_migrate]]}

@@ -5,6 +5,7 @@ package require tcldb
 package require sjson
 package require tools
 package require SimpleTemplater
+package require sha256
 
 namespace eval ::trails {
   variable home [file dirname [file normalize [info script]]]
@@ -24,9 +25,14 @@ foreach f {
   html/html.tcl
   auth/crypto.tcl
   auth/auth.tcl
+  auth/account.tcl
   csrf/csrf.tcl
   session/redis.tcl
   session/session.tcl
+  cache/cache.tcl
+  pubsub/pubsub.tcl
+  assets/assets.tcl
+  pagination/pagination.tcl
   i18n/i18n.tcl
   plugins/plugins.tcl
   jobs/jobs.tcl
@@ -173,6 +179,8 @@ namespace eval ::trails::app {
     ::trails::csrf::configure
     ::trails::i18n::configure
     ::trails::session::configure
+    ::trails::assets::configure
+    ::trails::pagination::configure
 
     foreach dir [concat [config getdef web public assets {}] [::trails::plugins::dirs assets]] {
       if {[file isdirectory $dir]} {
@@ -342,6 +350,8 @@ Usage: ./app.tcl <command> [-config FILE]
   prod                    run the server in prod mode
   serve <dev|test|prod>   run the server (or TRAILS_ENV)
   migrate ?dev|test|prod? apply the migrations of app/migrations
+  migrate ?env? rollback ?N?  undo the last N migrations (their part after "-- down")
+  migrate ?env? status    the migrations, applied or not
   routes ?dev|test|prod?  print the routes
   test ?-file GLOB? ?tcltest options?   run the tests (environment test)
   generate <scaffold|domain|migration|service|controller|views|job|mailer> <Name> ?field:type ...? ?-force?
@@ -401,15 +411,42 @@ proc ::trails::run_app {} {
       ::trails::app::serve
     }
     migrate {
-      if {$env ne ""} { ::trails::configs::setenv $env }
+      set sub [lrange $rest 0 end]
+      if {[lindex $sub 0] in {dev test prod}} {
+        ::trails::configs::setenv [lindex $sub 0]
+        set sub [lrange $sub 1 end]
+      }
       config init $config_file
       ::trails::app::configure_log
       if {![::trails::database::init]} {
         puts "::> no datasource for [config getenv]"
         exit 1
       }
-      set applied [::trails::database::migrate]
-      puts "::> [config getenv]: [expr {[llength $applied] ? "applied [join $applied {, }]" : "nothing to apply"}]"
+      switch -- [lindex $sub 0] {
+        "" - up {
+          set applied [::trails::database::migrate]
+          puts "::> [config getenv]: [expr {[llength $applied] ? "applied [join $applied {, }]" : "nothing to apply"}]"
+        }
+        rollback {
+          set steps [expr {[llength $sub] > 1 ? [lindex $sub 1] : 1}]
+          if {[catch {::trails::database::rollback $steps} undone]} {
+            puts stderr "::> $undone"
+            exit 1
+          }
+          puts "::> [config getenv]: [expr {[llength $undone] ? "undone [join $undone {, }]" : "nothing to undo"}]"
+        }
+        status {
+          foreach m [::trails::database::migration_status] {
+            puts [format "  %-6s %-9s %s%s" [dict get $m version] \
+                    [expr {[dict get $m applied] ? "applied" : "pending"}] [dict get $m file] \
+                    [expr {[dict get $m down] ? "" : "  (no down)"}]]
+          }
+        }
+        default {
+          puts stderr "::> migrate ?env? ?up|rollback ?N?|status?"
+          exit 2
+        }
+      }
     }
     routes {
       if {$env ne ""} { ::trails::configs::setenv $env }

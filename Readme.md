@@ -7,11 +7,12 @@ with one command.
 **Full documentation: [mobilemindtech.github.io/trails](https://mobilemindtech.github.io/trails/)**
 
 - TclOO controllers with routes derived from their names, and a full CRUD with `scaffold`;
-- models with queries, relations, transactions and JSON; migrations in SQL;
+- models with queries, relations (one and many, many-to-many), pages, transactions and JSON; migrations in SQL, with rollback;
 - services with validation and dependency injection;
-- views in templates or in HTML written in Tcl;
-- authentication in the database, roles per route or action, second factor (TOTP);
-- emails with templates, background jobs, websockets;
+- views in templates or in HTML written in Tcl; assets with versions for a long browser cache;
+- authentication in the database, roles per route or action, second factor (TOTP), new password by e-mail, e-mail confirmation, lockout;
+- sessions and flash messages, a cache (in memory or Redis);
+- emails with templates, background jobs, websockets with rooms across workers and processes (Redis);
 - internationalization (messages, plurals, numbers and dates per locale);
 - plugins: a console, observability (metrics, health) and AI;
 - startup and shutdown hooks, clean stop on SIGTERM;

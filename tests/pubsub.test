@@ -1,0 +1,168 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+::trails::testing::boot
+namespace import ::trails::testing::*
+
+proc body {r} { string trim [dict get $r body] }
+proc use_pubsub {args} {
+  ::trails::pubsub::reset
+  ::trails::configs::config set pubsub [dict merge {store process} $args]
+}
+# waits (with the event loop) until the script is true, at most ms
+proc wait_for {script {ms 3000}} {
+  set end [expr {[clock milliseconds] + $ms}]
+  while {![uplevel 1 [list expr $script]] && [clock milliseconds] < $end} {
+    after 20 {set ::tick 1}
+    vwait ::tick
+  }
+  uplevel 1 [list expr $script]
+}
+
+# a thread like a worker: the pubsub and a subscriber that tells the main one
+proc worker {topic} {
+  set t [thread::create]
+  thread::send $t [list set ::auto_path $::auto_path]
+  thread::send $t {
+    package require logger
+    namespace eval ::trails::configs { proc config {cmd args} { lindex $args end }; namespace export config }
+  }
+  thread::send $t [list source [file join $::trails::home pubsub pubsub.tcl]]
+  thread::send $t [list set ::main [thread::id]]
+  thread::send $t [list ::trails::pubsub::subscribe $topic {apply {{topic msg} {
+    thread::send -async $::main [list lappend ::got [list worker $topic $msg]]
+  }}}]
+  return $t
+}
+
+test pubsub_process {every thread with subscribers; the one that publishes too} -setup {
+  use_pubsub
+  set ::got {}
+} -body {
+  set t [worker news]
+  ::trails::pubsub::subscribe news {apply {{topic msg} { lappend ::got [list main $topic $msg] }}}
+  ::trails::pubsub::subscribe other {apply {{topic msg} { lappend ::got [list main $topic $msg] }}}
+  ::trails::pubsub::publish news {hello world}
+  ::trails::pubsub::publish nobody x
+  wait_for {[llength $::got] >= 2}
+  lsort $::got
+} -cleanup {
+  thread::release $t
+  use_pubsub
+} -result {{main news {hello world}} {worker news {hello world}}}
+
+test pubsub_dead_thread {a thread that ended is forgotten} -setup { use_pubsub } -body {
+  set t [worker news]
+  thread::release $t
+  wait_for {![thread::exists $t]}
+  ::trails::pubsub::publish news x
+  tsv::exists trails_pubsub threads,$t
+} -result 0
+
+test pubsub_unsubscribe_errors {} -setup { use_pubsub; set ::got {} } -body {
+  set cmd {apply {{topic msg} { lappend ::got $msg }}}
+  ::trails::pubsub::subscribe a $cmd
+  ::trails::pubsub::subscribe a {apply {{t m} { error boom }}}
+  ::trails::pubsub::publish a 1
+  ::trails::pubsub::unsubscribe a $cmd
+  ::trails::pubsub::publish a 2
+  list $::got [catch {::trails::pubsub::publish "a b" x} e] $e [catch {::trails::pubsub::subscribe x* c}]
+} -cleanup { use_pubsub } -result {1 1 {bad topic "a b"} 1}
+
+# ---- websockets
+
+set ::sent {}
+rename ::tfast::ws_send ::tfast::ws_send_real
+proc ::tfast::ws_send {sock data {type text}} { lappend ::sent [list $sock $data]; return 1 }
+
+proc chat {} {
+  set ok [request GET /chat?user=ana&roles=x]
+  dict get $ok body
+}
+
+test ws_broadcast {every client once; except; from another worker} -setup {
+  use_pubsub
+  set ::sent {}
+  set ::chat_events {}
+} -body {
+  set cmd [chat]
+  foreach s {s1 s2 s3} { {*}$cmd open $s {} }
+  {*}$cmd text s1 all:hi
+  set r [list [lsort $::sent] $::chat_sent]
+  set ::sent {}
+  # a message of another worker (origin): the clients of this one get it
+  ::trails::pubsub::publish ws:::controllers::ChatController {origin other room "" data x type text}
+  lappend r [lsort $::sent]
+  set ::sent {}
+  ::trails::controllers::ws_broadcast ChatController news
+  lappend r [lsort $::sent]
+} -cleanup {
+  foreach s {s1 s2 s3} { {*}$cmd close $s {} }
+  use_pubsub
+} -result {{{s2 hi} {s3 hi}} 2 {{s1 x} {s2 x} {s3 x}} {{s1 news} {s2 news} {s3 news}}}
+
+test ws_rooms {join, leave, close leaves them} -setup {
+  use_pubsub
+  set ::sent {}
+} -body {
+  set cmd [chat]
+  foreach s {s1 s2 s3} { {*}$cmd open $s {} }
+  {*}$cmd text s1 join:lobby
+  {*}$cmd text s2 join:lobby
+  {*}$cmd text s2 join:vip
+  {*}$cmd text s3 room:lobby=hey
+  set r [list [lsort $::sent] $::chat_sent [body [request GET /chat/rooms_of?sock=s2]]]
+  set ::sent {}
+  {*}$cmd text s2 part:lobby
+  ::trails::controllers::ws_broadcast ChatController psst -room lobby
+  lappend r $::sent
+  {*}$cmd close s1 {}
+  lappend r [body [request GET /chat/rooms_of?sock=s2]]
+} -cleanup {
+  foreach s {s2 s3} { {*}$cmd close $s {} }
+  use_pubsub
+} -result {{{s1 hey} {s2 hey}} 2 {{lobby vip} {lobby vip} {s1 s2}} {{s1 psst}} {vip vip {}}}
+
+rename ::tfast::ws_send {}
+rename ::tfast::ws_send_real ::tfast::ws_send
+
+# ---- redis: messages between processes
+
+testConstraint redis [expr {[auto_execok redis-server] ne ""}]
+proc free_port {} {
+  set s [socket -server {apply {{c a p} {close $c}}} -myaddr 127.0.0.1 0]
+  set p [lindex [fconfigure $s -sockname] 2]
+  close $s
+  return $p
+}
+
+test pubsub_redis {through Redis: this process and another one} -constraints redis -setup {
+  set port [free_port]
+  set pid [exec redis-server --port $port --bind 127.0.0.1 --save "" --appendonly no --requirepass pw > /dev/null 2>@1 &]
+  set conn [::trails::redis::connect host 127.0.0.1 port $port password pw]
+  for {set i 0} {$i < 50 && [catch {::trails::redis::call $conn PING}]} {incr i} { after 100 }
+  use_pubsub store redis redis [dict create host 127.0.0.1 port $port password pw prefix ps:]
+  set ::got {}
+} -body {
+  ::trails::pubsub::subscribe news {apply {{topic msg} { lappend ::got [list $topic $msg] }}}
+  set ready [::trails::pubsub::wait_ready]
+  ::trails::pubsub::publish news "olá ✓"
+  # another process: a PUBLISH of its own
+  ::trails::redis::call $conn PUBLISH ps:news {from far}
+  ::trails::redis::call $conn PUBLISH other:news ignored
+  wait_for {[llength $::got] >= 2}
+  # Redis stops and comes back: the listener connects again
+  exec kill $pid
+  after 300
+  set pid [exec redis-server --port $port --bind 127.0.0.1 --save "" --appendonly no --requirepass pw > /dev/null 2>@1 &]
+  set again [wait_for {[tsv::get trails_pubsub ready]} 5000]
+  ::trails::redis::call $conn PUBLISH ps:news back
+  wait_for {[llength $::got] >= 3}
+  list $ready $::got $again
+} -cleanup {
+  use_pubsub
+  ::trails::redis::close_all
+  catch {exec kill $pid}
+} -result {1 {{news {olá ✓}} {news {from far}} {news back}} 1}
+
+cleanupTests

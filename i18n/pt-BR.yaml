@@ -15,6 +15,33 @@ auth:
   invalid: usuário ou senha inválidos
   inactive: usuário desativado
   code: código do autenticador ausente ou errado
+  locked: muitas senhas erradas; tente mais tarde
+  unconfirmed: confirme seu e-mail antes (veja o link que enviamos)
+  forgot:
+    title: Esqueceu a senha?
+    intro: Seu usuário ou e-mail; enviaremos um link para escolher uma nova senha.
+    submit: Enviar o link
+    sent: Se a conta existir, um link para escolher uma nova senha está a caminho.
+  reset:
+    title: Nova senha
+    password: Nova senha
+    password2: A nova senha de novo
+    submit: Salvar a senha
+    invalid: Este link não vale mais. Peça um novo.
+    mismatch: As senhas não são iguais.
+    short: "A senha deve ter {min} caracteres ou mais."
+    done: Senha alterada. Entre com a nova.
+    subject: Sua nova senha
+    body: "Para escolher uma nova senha, abra este link (vale por uma hora e uma vez só):\n\n{url}\n\nSe você não pediu, ignore esta mensagem."
+  confirm:
+    title: Confirmação de e-mail
+    invalid: Este link não vale mais.
+    done: E-mail confirmado. Você já pode entrar.
+    subject: Confirme seu e-mail
+    body: "Para confirmar seu e-mail, abra este link:\n\n{url}"
+pagination:
+  prev: "«"
+  next: "»"
 
 validation:
   required: "informe {label}"

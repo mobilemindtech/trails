@@ -52,6 +52,16 @@ auth:
     invalid: invalid e-mail or password
     inactive: account disabled
     otp: enter the authenticator code
+    locked: too many wrong passwords
+    unconfirmed: confirm your e-mail first
+  lockout: {attempts: 5, minutes: 15}  # wrong passwords before a username waits
+  base_url: https://shop.example.com   # of the links of the mails (required in prod)
+  password_reset: /password            # "" turns off the routes of a new password
+  reset_ttl: 3600
+  confirm_email: false                 # true: no login before the e-mail is confirmed
+  confirm_path: /confirm
+  confirm_ttl: 172800
+  mail_command: ""                     # sends the mails of the account itself
   rules:                       # paths and the roles they require
     - {path: /admin, roles: admin}
 ```
@@ -185,6 +195,55 @@ method signup {req} {
 | `login_user username password ?otp?` | `{ok USER}` or `{error invalid\|inactive\|otp}` |
 | `use_totp user code` | checks the code and, with `totp_step`, rejects a code already used |
 | `revoke_sessions user` | ends all sessions (needs `session_version`) |
+
+## Forgotten passwords
+
+With auth on, `/password/forgot` asks for the username and sends a mail with
+a link to `/password/reset?token=...`, where the user chooses a new password.
+
+- The answer is the same whether the account exists or not: the page does
+  not tell who has an account. The address has the same limit of
+  `login_rate` as the login.
+- The link lasts `reset_ttl` seconds and works once: it is signed with a part
+  of the hash of the password, which the new password changes. The new
+  password also ends the sessions of the user.
+- The host of the link is `auth.base_url`, never the `Host` of the request,
+  which anyone can forge to receive the link of somebody else's account.
+  In production, without `base_url`, the mail is not sent (an error in the
+  log).
+- The mail goes to the field `email` of the model, when it has one, else to
+  the username. `mail_command: ::myapp::account_mail` sends the mails
+  instead: `cmd reset|confirm user url`.
+- The pages are default ones, in the language of the request; the templates
+  `password_forgot.html` (ctx `message`, `action`, `csrf_field`) and
+  `password_reset.html` (`token`, `error`, `action`, `csrf_field`) replace
+  them (`password_forgot_view`, `password_reset_view`).
+
+## Confirming the e-mail
+
+With the field `confirmed_at` (an integer, the time) in the model, after a
+sign up the application sends the link:
+
+```tcl
+set user [::trails::auth::create_user $email $password customer {name Ana}]
+::trails::auth::account::send_confirmation $user
+```
+
+`/confirm?token=...` sets `confirmed_at`. With `confirm_email: true`, a login
+before that is refused (`unconfirmed`). A new password by mail also confirms
+the address (the link reached it).
+
+## Lockout
+
+After `lockout.attempts` wrong passwords for a username, its logins are
+refused for `lockout.minutes`, even with the right password (`locked`); a
+right password before that clears the count. The count is in the
+[cache](cache.md): with several processes, use `cache.store: redis`. It
+counts by username, also for usernames that do not exist, so the answer
+does not tell which exist. `lockout: {attempts: 0}` turns it off.
+
+The other limit, `login_rate`, counts the attempts of an address, for any
+username.
 
 ## Second factor (TOTP)
 

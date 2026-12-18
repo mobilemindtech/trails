@@ -168,6 +168,26 @@ session:
   redis: {host: localhost, port: 6379}
 ```
 
+## cache and pubsub
+
+```yaml
+cache:
+  store: memory          # memory, redis or none
+  ttl: 300
+pubsub:
+  store: process         # process or redis: the broadcast of websockets among processes
+```
+
+See [Cache](cache.md) and [Websockets](websockets.md#pubsub).
+
+## web.assets and web.pagination
+
+```yaml
+web:
+  assets: {host: "", max_age: 31536000}   # the versions of /public: views.md#assets
+  pagination: {per: 20, max_per: 100}
+```
+
 ## plugins
 
 A mapping from the plugin name to its options, which are merged over the

@@ -57,7 +57,7 @@ Conditions use the field names, translated to the columns. Parameters are
 | Option | |
 |---|---|
 | `-orderby {field ?desc? ...}` | order |
-| `-limit n`, `-offset n` | pagination |
+| `-limit n`, `-offset n` | a part of the list (see `paginate`) |
 | `-fetch {relation ...}` | loads relations in the same SELECT |
 | `-cols {field ...}` | only these fields |
 | `-list {param}` | a list parameter, in `IN (:param)` |
@@ -65,6 +65,63 @@ Conditions use the field names, translated to the columns. Parameters are
 
 The returned objects belong to the caller: call `destroy` when done, or use
 `::trails::domain::to_dicts $list true`, which converts and destroys them.
+
+## Relations
+
+```tcl
+oo::class create Order {
+  ActiveRecord {
+    table_name orders
+    fields { ... }
+    belongs_to { customer {class Customer fk customer_id} }   ;# the key is here
+    has_one    { invoice {class Invoice fk order_id} }        ;# the key is there
+    has_many   { items {class OrderItem fk order_id} }        ;# many, the key is there
+  }
+}
+oo::class create Post {
+  ActiveRecord {
+    ...
+    many_to_many { tags {class Tag through post_tag fk post_id other_fk tag_id} }
+  }
+}
+```
+
+```tcl
+$order related customer                   ;# an entity, or ""
+$order related items                      ;# a list (by the key of OrderItem)
+$order related items -orderby {price desc}
+::domain::Order find_all {status = :s} {s paid} -fetch {customer items items.product}
+
+$post link_many tags $tag1 $tag2          ;# entities or keys; the ones linked already are kept
+$post unlink_many tags $tag1
+$post set_many tags [list $t2 $t3]        ;# just these
+```
+
+`-fetch` loads a `belongs_to`/`has_one` in the same SELECT, and each
+`has_many`/`many_to_many` with one more query for all the entities found
+(`... where order_id in (...)`): no query per entity, and `-limit` counts
+orders, not items. The entities of `related` stay in the entity (destroyed
+with it); `clear_related ?name?` reads them again next time.
+
+Conditions can use the fields of a `belongs_to`/`has_one`
+(`customer.name = :n`, a join), and `-exists {items {price > 100}}` asks for
+entities with items like that. `many_to_many` cannot be in conditions. The
+items of a `has_many` are written by themselves: set their key
+(`order_id`) and save them.
+
+## Pages
+
+```tcl
+set r [::domain::Product paginate $page 20 {active = 1} {} -orderby {name}]
+dict get $r items      ;# the entities of the page (destroy them)
+dict get $r total      ;# all of them: 137
+dict get $r pages      ;# 7
+dict get $r page       ;# the page, between 1 and pages
+```
+
+A page beyond the last gives the last one; `per` goes up to 1000. In a
+controller, [`my paginate`](controllers.md#pagination) also reads the page
+of the URL and makes the links.
 
 ## Transactions
 
@@ -143,7 +200,24 @@ create index product_active on product (active_);
 ```sh
 ./app.tcl migrate              # the current environment (dev)
 ./app.tcl migrate prod
+./app.tcl migrate status       # applied, pending, and which can be undone
+./app.tcl migrate rollback     # undo the last one
+./app.tcl migrate prod rollback 3
 ```
+
+What comes after a line `-- down` undoes the migration; `migrate` applies only
+what comes before it:
+
+```sql
+alter table app_user add column confirmed_at_ bigint;
+
+-- down
+alter table app_user drop column confirmed_at_;
+```
+
+`rollback` undoes the last ones, each in a transaction with its record in
+`tcldb_migrations`. When one of them has no `-- down` (or its file is gone),
+nothing is undone. The generator writes the `-- down` of its migrations.
 
 In dev, `datasource.dev.auto_migrate: true` applies the pending ones on
 startup. Tests apply all of them to an in-memory database.

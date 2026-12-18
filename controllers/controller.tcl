@@ -121,6 +121,25 @@ namespace eval ::trails::controllers {
     [info object namespace $obj]::my Trails_dispatch $action $req
   }
 
+  # A message of the pubsub for a websocket controller of this worker
+  proc ws_deliver {obj topic message} {
+    if {![info object isa object $obj]} {
+      ::trails::pubsub::unsubscribe $topic [list ::trails::controllers::ws_deliver $obj]
+      return
+    }
+    [info object namespace $obj]::my Trails_ws_deliver $message
+  }
+
+  # Sends to the clients of a websocket controller in every worker (from a
+  # job, a service, another controller):
+  #   ::trails::controllers::ws_broadcast ChatController $text ?-room lobby? ?-type text?
+  proc ws_broadcast {controller data args} {
+    set opts [dict merge {-room "" -type text} $args]
+    if {![string match ::* $controller]} { set controller ::controllers::$controller }
+    ::trails::pubsub::publish ws:$controller \
+      [dict create origin "" room [dict get $opts -room] data $data type [dict get $opts -type]]
+  }
+
   # The routes of a controller instance: a list of dicts {methods path action}
   proc routes {obj} {
     [info object namespace $obj]::my Trails_routes
@@ -466,15 +485,20 @@ namespace eval ::trails::controllers {
     #   on_message {sock text}
     #   on_binary {sock bytes}
     #   on_close {sock}
-    # The sockets belong to the worker: broadcast reaches the clients of
-    # this worker only.
+    # The sockets belong to the worker (a thread): sockets, socket_info and
+    # rooms see those of this worker; broadcast and broadcast_room reach
+    # every worker, and every process with pubsub.store redis.
 
     method Trails_ws {event sock data} {
-      my variable Sockets
+      my variable Sockets Rooms
       if {![info exists Sockets]} { set Sockets {} }
+      if {![info exists Rooms]} { set Rooms {} }
       set method [dict get {open on_open text on_message binary on_binary close on_close} $event]
       switch -- $event {
-        open { dict set Sockets $sock $data }
+        open {
+          dict set Sockets $sock $data
+          ::trails::pubsub::subscribe [my Trails_ws_topic] [list ::trails::controllers::ws_deliver [self]]
+        }
       }
       try {
         if {$method in [info object methods [self] -all -private]} {
@@ -489,9 +513,38 @@ namespace eval ::trails::controllers {
       } finally {
         if {$event eq "close"} {
           dict unset Sockets $sock
+          foreach room [dict keys $Rooms] { my leave_room $sock $room }
         }
       }
       return
+    }
+
+    method Trails_ws_topic {} {
+      return ws:[info object class [self]]
+    }
+
+    # A message of broadcast from a worker (this one's were sent already)
+    method Trails_ws_deliver {message} {
+      if {[dict get $message origin] eq [::trails::pubsub::me]} return
+      my Trails_ws_send [dict get $message room] [dict get $message data] [dict get $message type] ""
+    }
+
+    # To the clients of this worker (of a room, or all): how many got it
+    method Trails_ws_send {room data type except} {
+      my variable Rooms
+      if {$room eq ""} {
+        set socks [my sockets]
+      } elseif {[info exists Rooms] && [dict exists $Rooms $room]} {
+        set socks [dict get $Rooms $room]
+      } else {
+        set socks {}
+      }
+      set n 0
+      foreach sock $socks {
+        if {$sock eq $except} { continue }
+        if {[::tfast::ws_send $sock $data $type]} { incr n }
+      }
+      return $n
     }
 
     # Send to a client: false when it is closed
@@ -499,14 +552,52 @@ namespace eval ::trails::controllers {
       ::tfast::ws_send $sock $data $type
     }
 
-    # Send to every client of the controller (in this worker), but except
+    # Send to every client of the controller, in every worker, but except
+    # (a socket of this worker). Returns how many of this worker got it
     method broadcast {data {type text} {except ""}} {
-      set n 0
-      foreach sock [my sockets] {
-        if {$sock eq $except} { continue }
-        if {[::tfast::ws_send $sock $data $type]} { incr n }
-      }
+      my broadcast_room "" $data $type $except
+    }
+
+    # Send to the clients in a room, in every worker
+    method broadcast_room {room data {type text} {except ""}} {
+      set n [my Trails_ws_send $room $data $type $except]
+      ::trails::pubsub::publish [my Trails_ws_topic] \
+        [dict create origin [::trails::pubsub::me] room $room data $data type $type]
       return $n
+    }
+
+    # A client in a room (a chat room, the page of an order...): it leaves
+    # them all when it closes
+    method join_room {sock room} {
+      my variable Rooms
+      if {![info exists Rooms]} { set Rooms {} }
+      if {$sock ni [dict getdef $Rooms $room {}]} { dict lappend Rooms $room $sock }
+      return
+    }
+
+    method leave_room {sock room} {
+      my variable Rooms
+      if {![info exists Rooms] || ![dict exists $Rooms $room]} return
+      set left [lsearch -all -inline -exact -not [dict get $Rooms $room] $sock]
+      if {[llength $left]} { dict set Rooms $room $left } else { dict unset Rooms $room }
+      return
+    }
+
+    # The rooms of a client, or the rooms with clients (in this worker)
+    method rooms {{sock ""}} {
+      my variable Rooms
+      if {![info exists Rooms]} { return {} }
+      if {$sock eq ""} { return [dict keys $Rooms] }
+      set out {}
+      dict for {room socks} $Rooms { if {$sock in $socks} { lappend out $room } }
+      return $out
+    }
+
+    # The clients of a room in this worker
+    method room_sockets {room} {
+      my variable Rooms
+      if {![info exists Rooms]} { return {} }
+      dict getdef $Rooms $room {}
     }
 
     method sockets {} {
@@ -619,6 +710,24 @@ namespace eval ::trails::controllers {
     # The session: my session get|set|unset|exists|all|clear|destroy|regenerate|id ...
     method session {cmd args} {
       tailcall ::trails::session::$cmd {*}$args
+    }
+
+    # The cache: my cache fetch key ttl {script}, my cache get key ... (the
+    # script of fetch runs in the action)
+    method cache {cmd args} {
+      tailcall ::trails::cache::$cmd {*}$args
+    }
+
+    # The page of the request of a model or a service: items (dicts),
+    # total, page, pages and the links ({{result|pager|safe}}).
+    #   my paginate $req ::domain::Product {active = 1} {} -orderby {name} ?-per 20?
+    method paginate {req source args} {
+      ::trails::pagination::page $req $source {*}$args
+    }
+
+    # The URL of an asset with its version: my asset css/main.css
+    method asset {name} {
+      ::trails::assets::path $name
     }
 
     # A message for the next request: my flash notice "Saved"; -now: this one
@@ -788,12 +897,14 @@ namespace eval ::trails::controllers {
     method Scaffold_index {req} {
       set svc [my Scaffold_service]
       set key [::trails::domain::key [$svc domain]]
-      set items [$svc list -orderby $key]
+      set result [::trails::pagination::page $req $svc -orderby $key -objects 1]
+      set items [dict get $result items]
       try {
         if {[my wants_json $req]} {
-          return [my render -json-entities $items]
+          return [my render -json-entities $items -headers [list X-Total-Count [dict get $result total]]]
         }
-        my render -view index -model [my Scaffold_ctx items [::trails::domain::to_dicts $items]]
+        dict set result items [::trails::domain::to_dicts $items]
+        my render -view index -model [my Scaffold_ctx items [dict get $result items] page $result]
       } finally {
         foreach e $items { $e destroy }
       }

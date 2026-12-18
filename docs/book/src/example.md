@@ -92,6 +92,13 @@ goes out through a job, after the commit:
 ::trails::mail::later OrderMailer confirmation $id
 ```
 
+The catalog has 12 products per page (`paginate`), kept in the
+[cache](cache.md) for a minute, with a version in the key that the admin
+increments when it saves a product. The layout links the CSS with
+`{{"css/main.css"|asset}}`. The login page links to `/password/forgot`, the
+sign up sends the link to confirm the e-mail (`CONFIRM_EMAIL=true` to require
+it), and five wrong passwords lock a login for fifteen minutes.
+
 After the order, the page of the order says "Pedido recebido!" once: a
 [flash](sessions.md#flash) (`my flash placed 1`). The errors of the cart and
 the "Produto salvo" of the admin are flashes too, shown by the layout

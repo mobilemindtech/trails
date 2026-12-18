@@ -93,6 +93,11 @@ namespace eval ::trails::services {
       [my domain] find {*}$args
     }
 
+    # A page: page per ?where? ?params? ?options? (tcldb's paginate)
+    method paginate {page per args} {
+      [my domain] paginate $page $per {*}$args
+    }
+
     method count {args} {
       [my domain] count {*}$args
     }

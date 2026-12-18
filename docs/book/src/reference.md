@@ -20,6 +20,8 @@ rest:
 ./app.tcl prod
 ./app.tcl serve <dev|test|prod>         # or TRAILS_ENV
 ./app.tcl migrate ?dev|test|prod?
+./app.tcl migrate ?env? rollback ?N?    # undo the last N (the part after "-- down")
+./app.tcl migrate ?env? status
 ./app.tcl routes ?dev|test|prod?
 ./app.tcl test ?-file GLOB? ?tcltest options?
 ./app.tcl generate <scaffold|domain|migration|service|controller|views|job|mailer> <Name> ?field:type ...? ?-force? ?-driver D?
@@ -89,6 +91,16 @@ jobs:
   keep_done: false
   timeout: 600
 
+cache:
+  store: memory                            # memory, redis, none, or a command
+  ttl: 300
+  max_entries: 10000
+  redis: {host: localhost, port: 6379, password: "", db: 0, prefix: "trails:cache:"}
+
+pubsub:
+  store: process                           # process or redis
+  redis: {host: localhost, port: 6379, password: "", db: 0, prefix: "trails:pubsub:"}
+
 session:
   store: memory                            # memory, database, redis, none, or a command
   cookie: trails_sid
@@ -151,7 +163,10 @@ Special methods: `enter {req}`, `leave {req resp}`, `recover {req err}`,
 | `wants_json req` | |
 | `service ?Name?`, `mailer Name`, `domain` | |
 | `action`, `request`, `base` | |
-| `send`, `broadcast`, `sockets`, `socket_info`, `socket_user`, `close_socket` | websockets |
+| `send`, `broadcast`, `broadcast_room`, `join_room`, `leave_room`, `rooms`, `room_sockets`, `sockets`, `socket_info`, `socket_user`, `close_socket` | websockets |
+| `paginate req source ?where? ?params? ?options?` | a page of the request: `items total page per pages links prev_url next_url` |
+| `cache cmd ?arg ...?` | the [cache](cache.md) |
+| `asset name` | the URL of a file of `/public` with its version |
 
 ## Service
 
@@ -166,11 +181,15 @@ error.
 
 ## Model
 
-`ActiveRecord {table_name T fields {...} validate {...} belongs_to {...} has_one {...}}`.
+`ActiveRecord {table_name T fields {...} validate {...} belongs_to {...} has_one {...} has_many {...} many_to_many {...}}`.
 
-Class: `get`, `find`, `find_all`, `count`, `exists`, `insert_many`,
-`with_transaction`, `with_new_transaction`. Instance: `save`, `update`,
-`delete`, `prop`, `props`, `to_json_string`, `to_dict`, `related`.
+Class: `get`, `find`, `find_all`, `count`, `exists`, `paginate page per ?where? ?params? ?options?`,
+`insert_many`, `with_transaction`, `with_new_transaction`. Instance: `save`,
+`update`, `delete`, `prop`, `props`, `to_json_string`, `to_dict`,
+`related name ?-orderby? ?-reload?`, `clear_related ?name?`, `link_many`,
+`unlink_many`, `set_many`.
+
+`::tcldb::migrations`: `run dir`, `rollback dir ?steps?`, `status dir`.
 
 `::trails::domain`: `fields`, `key`, `to_dict`, `to_dicts`, `bind`, `pick`,
 `normalize`, `to_json`, `list_to_json`.
@@ -220,6 +239,26 @@ an error of a subscriber goes to the log.
 | `mail.failed` | `to subject ms error` |
 | `ai.request` | `model ms stop_reason` and the usage fields (`input_tokens`, `output_tokens`...) |
 | `ai.failed` | `model type` |
+
+## Cache
+
+`::trails::cache`: `get key ?default?`, `set key value ?ttl?`, `fetch key ttl
+script`, `exists key`, `delete key ...`, `incr key ?by? ?ttl?`, `clear`.
+
+## Pubsub
+
+`::trails::pubsub`: `subscribe topic cmd` (`cmd topic message`),
+`unsubscribe topic ?cmd?`, `publish topic message`, `topics`, `wait_ready
+?ms?`. `::trails::controllers::ws_broadcast Controller data ?-room R? ?-type
+T?`.
+
+## Assets and pagination
+
+`::trails::assets`: `path name`, `version name`, `integrity name`. Filters
+`asset`, `integrity`.
+
+`::trails::pagination`: `of req ?per?` (`{page per}`), `page req source
+?args?`, `links req result`. Filter `pager`.
 
 ## Session
 
@@ -305,6 +344,10 @@ roles`, `create_user u p ?roles? ?values?`, `set_password user p`,
 `start_session resp user`, `end_session resp`, `token user`, `login_user u p
 ?otp?`, `use_totp user code`, `revoke_sessions user`, `next_path value`.
 
+`::trails::auth::account`: `send_confirmation user`, `token reset|confirm
+user ?ttl?`, `user_of reset|confirm token`, `locked? username`. Routes:
+`/password/forgot`, `/password/reset`, `/confirm`.
+
 `::trails::auth::totp`: `secret`, `code secret`, `verify secret code`,
 `step_of secret code`, `uri secret account issuer`. `::trails::auth::password`: `hash`, `verify`.
 
@@ -326,6 +369,9 @@ roles`, `create_user u p ?roles? ?values?`, `set_password user p`,
 | `TRAILS MAIL` | invalid mail or missing template |
 | `TRAILS JOB` | job without `perform`, nonexistent or without a database |
 | `TRAILS PLUGIN` | plugin not found, invalid or badly defined |
+| `TRAILS CACHE` | a key with spaces, a ttl that is not a number |
+| `TRAILS PUBSUB` | a topic with spaces or `* ? [ ]`; an unknown `pubsub.store` |
+| `TRAILS MIGRATION` | `rollback`: a migration without `-- down`, or its file is gone (nothing is undone) |
 | `TRAILS SESSION` | a session written outside a request, or with `session.store: none`; `store: database` without a datasource |
 | `TRAILS REDIS reply`, `TRAILS REDIS io` | an error of Redis; the connection to it |
 | `TRAILS CREATE` | `trails create`: invalid name, or the folder is not empty |

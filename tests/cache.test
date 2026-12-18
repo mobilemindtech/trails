@@ -1,0 +1,141 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+::trails::testing::boot
+namespace import ::trails::testing::*
+
+proc body {r} { string trim [dict get $r body] }
+proc use_cache {args} {
+  ::trails::configs::config set cache {store memory}
+  ::trails::cache::reset
+  ::trails::cache::clear
+  ::trails::configs::config set cache [dict merge {store memory} $args]
+  ::trails::cache::reset
+}
+
+test cache_memory {get, set, ttl, delete, exists} -setup { use_cache } -body {
+  set r {}
+  lappend r [::trails::cache::get k none] [::trails::cache::set k {a b}] [::trails::cache::get k] \
+    [::trails::cache::exists k]
+  ::trails::cache::set old 1 60
+  tsv::set trails_cache old [list [expr {[clock seconds] - 1}] 1]
+  lappend r [::trails::cache::get old gone] [::trails::cache::exists old]
+  ::trails::cache::set forever x 0
+  lappend r [lindex [tsv::get trails_cache forever] 0]
+  ::trails::cache::delete k forever
+  lappend r [::trails::cache::get k none] [::trails::cache::set empty ""] [::trails::cache::exists empty]
+} -result {none {a b} {a b} 1 gone 0 0 none {} 1}
+
+test cache_fetch {the script runs once; its variables are of the caller; an error keeps nothing} -setup { use_cache } -body {
+  set n 0
+  set a [::trails::cache::fetch f 60 { incr n; string cat value $n }]
+  set b [::trails::cache::fetch f 60 { incr n; string cat value $n }]
+  catch {::trails::cache::fetch e 60 { error boom }} err
+  list $a $b $n $err [::trails::cache::exists e]
+} -result {value1 value1 1 boom 0}
+
+test cache_incr {} -setup { use_cache } -body {
+  list [::trails::cache::incr c] [::trails::cache::incr c 5] [::trails::cache::incr d 1 30] \
+    [expr {[lindex [tsv::get trails_cache d] 0] > [clock seconds]}] [lindex [tsv::get trails_cache c] 0] \
+    [catch {::trails::cache::incr c x}]
+} -result {1 6 1 1 0 1}
+
+test cache_bad_args {} -setup { use_cache } -body {
+  list [catch {::trails::cache::set "a b" 1} e1] $e1 [catch {::trails::cache::set k 1 -5} e2] $e2
+} -result {1 {bad cache key "a b"} 1 {bad cache ttl "-5"}}
+
+test cache_gc {expired and the oldest above max_entries} -setup { use_cache max_entries 3 } -body {
+  foreach i {1 2 3 4 5} { ::trails::cache::set k$i v [expr {100 + $i}] }
+  tsv::set trails_cache k1 [list [expr {[clock seconds] - 1}] v]
+  ::trails::cache::Gc
+  lsort [tsv::array names trails_cache]
+} -result {k3 k4 k5}
+
+test cache_none {} -setup { use_cache store none } -body {
+  ::trails::cache::set k 1
+  list [::trails::cache::get k none] [::trails::cache::fetch k 9 { string cat computed }]
+} -cleanup { use_cache } -result {none computed}
+
+test cache_controller {my cache fetch} -setup { use_cache; set ::kit_runs 0 } -body {
+  list [body [request GET /kit/count]] [body [request GET /kit/count]] $::kit_runs
+} -result {{run 1} {run 1} 1}
+
+test cache_command_store {a store of the application} -setup {
+  set ::calls {}
+  proc ::mystore {op args} {
+    lappend ::calls $op
+    switch $op { load { return {1 fromstore} } default { return } }
+  }
+  use_cache store ::mystore
+} -body {
+  ::trails::cache::set a 1
+  list [::trails::cache::get a] [::trails::cache::delete a] $::calls
+} -cleanup { use_cache } -result {fromstore {} {save load delete}}
+
+testConstraint redis [expr {[auto_execok redis-server] ne ""}]
+proc free_port {} {
+  set s [socket -server {apply {{c a p} {close $c}}} -myaddr 127.0.0.1 0]
+  set p [lindex [fconfigure $s -sockname] 2]
+  close $s
+  return $p
+}
+
+test cache_redis {} -constraints redis -setup {
+  set port [free_port]
+  set pid [exec redis-server --port $port --bind 127.0.0.1 --save "" --appendonly no > /dev/null 2>@1 &]
+  set conn [::trails::redis::connect host 127.0.0.1 port $port]
+  for {set i 0} {$i < 50 && [catch {::trails::redis::call $conn PING}]} {incr i} { after 100 }
+  ::trails::redis::call $conn SET other:key keep
+  use_cache store redis redis [dict create host 127.0.0.1 port $port prefix c:]
+} -body {
+  set r {}
+  lappend r [::trails::cache::get k none] [::trails::cache::set k {a b} 60] [::trails::cache::get k] \
+    [::trails::redis::call $conn TTL c:k] [::trails::cache::set e ""] [::trails::cache::exists e] \
+    [::trails::cache::fetch f 60 { string cat computed }] [::trails::cache::fetch f 60 { string cat again }] \
+    [::trails::cache::incr n] [::trails::cache::incr n 4 30] [expr {[::trails::redis::call $conn TTL c:n] == -1}]
+  ::trails::cache::delete k
+  lappend r [::trails::cache::exists k]
+  ::trails::cache::clear
+  lappend r [lsort [::trails::redis::call $conn KEYS *]]
+} -cleanup {
+  use_cache
+  ::trails::redis::close_all
+  catch {exec kill $pid}
+} -result {none {a b} {a b} 60 {} 1 computed computed 1 5 1 0 other:key}
+
+# ---- assets
+
+set ::css_hex [::sha2::sha256 -hex -filename [file normalize ./app/assets/site.css]]
+
+test asset_path {the version is the hash of the content} -body {
+  list [::trails::assets::path site.css] [::trails::assets::path /public/site.css] \
+    [::trails::assets::path none.png] [::trails::assets::path https://cdn.x/a.js] \
+    [::trails::assets::path ../conf/application.yaml] \
+    [expr {[::trails::assets::integrity site.css] eq "sha256-[binary encode base64 [binary decode hex $::css_hex]]"}]
+} -result [list /public/site.css?v=[string range $::css_hex 0 9] /public/site.css?v=[string range $::css_hex 0 9] \
+  /public/none.png https://cdn.x/a.js /public/../conf/application.yaml 1]
+
+test asset_filter {in templates} -body {
+  body [request GET /kit/page]
+} -result "<link href=\"/public/site.css?v=[string range $::css_hex 0 9]\" integrity=\"sha256-[binary encode base64 [binary decode hex $::css_hex]]\"> <img src=\"/public/none.png\">"
+
+test asset_cache_header {immutable only with the version of the file} -body {
+  set v [::trails::assets::version site.css]
+  list [::trails::testing::header [request GET /public/site.css?v=$v] cache-control] \
+    [::trails::testing::header [request GET /public/site.css?v=old] cache-control] \
+    [::trails::testing::header [request GET /public/site.css] cache-control] \
+    [dict get [request GET /public/nothing.css?v=$v] status]
+} -result {{public, max-age=31536000, immutable} {} {} 404}
+
+test asset_new_content {a changed file gets a new version} -setup {
+  set f [file normalize ./app/assets/tmp.css]
+  set fh [open $f w]; puts $fh a; close $fh
+} -body {
+  set v1 [::trails::assets::version tmp.css]
+  after 1100
+  set fh [open $f w]; puts $fh bb; close $fh
+  set v2 [::trails::assets::version tmp.css]
+  list [string length $v1] [expr {$v1 ne $v2}]
+} -cleanup { file delete $f } -result {10 1}
+
+cleanupTests

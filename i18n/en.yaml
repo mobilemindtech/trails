@@ -15,6 +15,33 @@ auth:
   invalid: invalid username or password
   inactive: user disabled
   code: authenticator code required or wrong
+  locked: too many wrong passwords; try again later
+  unconfirmed: confirm your e-mail first (see the link we sent)
+  forgot:
+    title: Forgot your password?
+    intro: Your username or e-mail; we will send a link to choose a new password.
+    submit: Send the link
+    sent: If the account exists, a link to choose a new password is on its way.
+  reset:
+    title: A new password
+    password: New password
+    password2: The new password again
+    submit: Save the password
+    invalid: This link is not valid anymore. Ask for a new one.
+    mismatch: The passwords are not the same.
+    short: "The password must have {min} characters or more."
+    done: Password changed. Log in with the new one.
+    subject: Your new password
+    body: "To choose a new password, open this link (it lasts one hour and works once):\n\n{url}\n\nIf you did not ask for it, ignore this message."
+  confirm:
+    title: E-mail confirmation
+    invalid: This link is not valid anymore.
+    done: E-mail confirmed. You can log in.
+    subject: Confirm your e-mail
+    body: "To confirm your e-mail, open this link:\n\n{url}"
+pagination:
+  prev: "«"
+  next: "»"
 
 validation:
   required: "{label} is required"

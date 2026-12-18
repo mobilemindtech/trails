@@ -10,7 +10,7 @@ namespace eval ::trails::dev {
 
   # what is watched: .tcl, .yaml and .sql files below these directories.
   # Templates and public files are read on each request: no restart
-  variable dirs {./app/conf ./app/controllers ./app/domain ./app/services ./app/filters ./app/handlers ./app/views ./app/migrations ./.tcl/trails}
+  variable dirs {./app ./.tcl/trails}
   variable files {./app.tcl}
 
   proc scan {} {

@@ -11,6 +11,10 @@ package require logger
 #     pool_size: 1
 #     show_sql: false
 #     auto_migrate: true           # run the migrations when the server starts
+#     wal: true                    # sqlite3: journal WAL (several workers)
+#     busy_timeout: 5000           # sqlite3: ms to wait for a lock
+#     immediate: true              # sqlite3: BEGIN IMMEDIATE (no lock errors
+#                                  # when a transaction reads, then writes)
 #   prod:
 #     driver: mysql
 #     database: app
@@ -44,7 +48,10 @@ namespace eval ::trails::database {
     set s [dict create driver $driver database {} host {} port {} user {} password {} \
              pool_size [dict getdef $cfg pool_size 5] \
              show_sql [dict getdef $cfg show_sql false] \
-             auto_migrate [dict getdef $cfg auto_migrate false]]
+             auto_migrate [dict getdef $cfg auto_migrate false] \
+             busy_timeout [dict getdef $cfg busy_timeout 5000] \
+             wal [dict getdef $cfg wal true] \
+             immediate [dict getdef $cfg immediate true]]
 
     set db [dict getdef $cfg database {}]
     if {[llength $db] > 1 && [llength $db] % 2 == 0} {
@@ -100,7 +107,10 @@ namespace eval ::trails::database {
       driver [dict get $s driver] \
       connection_args [connection_args $s] \
       pool_size [dict get $s pool_size] \
-      show_sql [dict get $s show_sql]
+      show_sql [dict get $s show_sql] \
+      busy_timeout [dict get $s busy_timeout] \
+      sqlite_wal [dict get $s wal] \
+      sqlite_immediate [dict get $s immediate]
     return 1
   }
 

@@ -5,6 +5,12 @@ namespace eval ::controllers {
       scaffold true
       allowed-methods {starred get}
       filters {starred {Tag leave *}}
+      inject {AuditService {mail NoteMailer}}
+    }
+    method wiring {} {
+      my json [dict create same [expr {[my service] eq [$auditService notes]}] \
+                 cycle [expr {[[my service] audit] eq $auditService}] \
+                 mailer [expr {$mail eq [my mailer NoteMailer]}]] {same bool cycle bool mailer bool}
     }
     method starred {req} {
       my render -json-entities [[my service] list {stars >= :n} {n 3}]

@@ -7,6 +7,8 @@
 #   controller app/controllers/<Name>Controller.tcl and its test
 #   views      app/views/<name>/{index,show,create,edit,form}.html
 #
+#   job        app/jobs/<Name>.tcl
+#   mailer     app/mailers/<Name>Mailer.tcl and its templates
 #   auth       app/domain/user.tcl and the migration of app_user (users of auth)
 #
 # Types: string text int double bool date datetime (default string).
@@ -68,8 +70,18 @@ namespace eval ::trails::template::generator {
       service { gen_service $m }
       controller { gen_controller $m }
       views { gen_views $m }
+      job { write $m ./app/jobs/[dict get $m Name].tcl [template job.tcl $m] }
+      mailer {
+        set n [regsub {Mailer$} [dict get $m Name] ""]
+        dict set m Name $n
+        dict set m var [string tolower [string index $n 0]][string range $n 1 end]
+        write $m ./app/mailers/${n}Mailer.tcl [template mailer.tcl $m]
+        set dir ./app/views/mailers/[dict get $m var]Mailer
+        write $m $dir/welcome.html "<p>Welcome, {{email}}!</p>\n"
+        write $m $dir/welcome.txt "Welcome, {{email}}!\n"
+      }
       default {
-        return -code error "invalid option $what: use scaffold, domain, migration, service, controller or views"
+        return -code error "invalid option $what: use scaffold, domain, migration, service, controller, views, job or mailer"
       }
     }
   }

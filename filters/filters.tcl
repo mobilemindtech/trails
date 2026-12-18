@@ -15,7 +15,9 @@ namespace eval ::trails::filters {
       return $req
     }
     set m [::tfast::req header $req x-http-method-override]
-    if {$m eq "" && [string match -nocase application/x-www-form-urlencoded* [dict get $req ctype]]} {
+    set ctype [dict get $req ctype]
+    if {$m eq "" && ([string match -nocase application/x-www-form-urlencoded* $ctype]
+                     || [string match -nocase multipart/form-data* $ctype])} {
       set m [::tfast::req form $req _method]
     }
     set m [string toupper $m]

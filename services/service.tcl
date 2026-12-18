@@ -6,13 +6,15 @@ package require TclOO
 #   oo::class create PersonService {
 #     Service {
 #       domain ::domain::Person   ;# default: ::domain::<Name> of <Name>Service
+#       inject {AuditService}     ;# variable auditService (see di)
 #     }
 #     method adults {} { my list {age >= :n} {n 18} }
 #   }
 # }
 #
 # The controller PersonController gets the service PersonService in the
-# variable personService, and from [my service].
+# variable personService, and from [my service]. There is one instance of
+# each service per interpreter (::trails::di::get).
 namespace eval ::trails::services {
 
   variable Configs {}

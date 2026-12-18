@@ -83,10 +83,19 @@ namespace eval ::trails::domain {
     foreach f [fields $cls] {
       if {$f eq $key && !$with_key} { continue }
       if {[dict exists $values $f]} {
-        dict set d $f [dict get $values $f]
+        dict set d $f [normalize $cls $f [dict get $values $f]]
       }
     }
     return $d
+  }
+
+  # A value for a field: booleans (true, on, yes... of JSON and forms)
+  # become 1 or 0, so that queries as {active = 1} find them
+  proc normalize {cls field value} {
+    if {[field_type $cls $field] in {bool boolean} && [string is boolean -strict $value]} {
+      return [expr {[string is true -strict $value] ? 1 : 0}]
+    }
+    return $value
   }
 
   # JSON of an entity, with the json definitions of its fields

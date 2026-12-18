@@ -1,0 +1,9 @@
+[book]
+title = "Trails: Tcl on Rails"
+authors = ["Ricardo Bocchi"]
+language = "pt-BR"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/mobilemindtech/trails"
+edit-url-template = "https://github.com/mobilemindtech/trails/edit/master/docs/book/{path}"

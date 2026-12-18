@@ -16,11 +16,15 @@ foreach f {
   configs/configs.tcl
   database/datasource.tcl
   domain/active_record.tcl
+  di/di.tcl
   services/service.tcl
+  lifecycle/lifecycle.tcl
   views/views.tcl
   html/html.tcl
   auth/crypto.tcl
   auth/auth.tcl
+  jobs/jobs.tcl
+  mail/mail.tcl
   controllers/controller.tcl
   filters/filters.tcl
   testing/testing.tcl
@@ -59,10 +63,37 @@ namespace eval ::trails::app {
     variable loaded
     if {$loaded} { return }
     set loaded 1
-    foreach dir {domain services filters handlers views controllers} {
-      foreach f [find_tcl ./app/$dir] {
-        uplevel #0 [list source $f]
+    foreach dir {domain services mailers jobs filters handlers views controllers} {
+      load_files [find_tcl ./app/$dir]
+    }
+    # the hooks of the application (trails::on boot|start|stop)
+    if {[file isfile ./app/bootstrap.tcl]} {
+      uplevel #0 [list source ./app/bootstrap.tcl]
+    }
+  }
+
+  # Source the files in order. A file that fails because a class or
+  # command is not defined yet (a superclass in a file that comes later)
+  # is sourced again after the others, while that makes progress
+  proc load_files {files} {
+    set pending $files
+    while {[llength $pending]} {
+      set failed {}
+      set errors {}
+      foreach f $pending {
+        if {[catch {uplevel #0 [list source $f]} err opts]} {
+          if {![regexp {does not refer to an object|invalid command name|is not a class} $err]} {
+            return -options $opts $err
+          }
+          lappend failed $f
+          lappend errors $opts $err
+        }
       }
+      if {[llength $failed] == [llength $pending]} {
+        lassign $errors opts err
+        return -options $opts $err
+      }
+      set pending $failed
     }
   }
 
@@ -87,11 +118,11 @@ namespace eval ::trails::app {
 
   # Start the application, without serving:
   #   configuration, database, files of the application, routes.
-  # args: -config FILE  -migrate 0|1|auto  -quiet 0|1
+  # args: -config FILE  -migrate 0|1|auto  -quiet 0|1  -http 0|1
   proc boot {args} {
     variable log
     variable routes
-    set opts [dict merge {-config "" -migrate auto -quiet 0} $args]
+    set opts [dict merge {-config "" -migrate auto -quiet 0 -http 1} $args]
 
     config init [dict get $opts -config]
 
@@ -108,6 +139,10 @@ namespace eval ::trails::app {
     }
 
     load_app
+    ::trails::lifecycle::run boot
+    if {![dict get $opts -http]} {
+      return
+    }
     set routes [configure_http]
 
     if {![dict get $opts -quiet] && ![worker?]} {
@@ -248,17 +283,31 @@ namespace eval ::trails::app {
     }
   }
 
-  # Serve until stopped
+  # Serve until stopped: SIGTERM, SIGINT or tfast stop. The main process
+  # runs the hooks start (before) and starts the threads of the jobs
   proc serve {} {
-    if {![worker?]} {
+    set app [file normalize $::argv0]
+    set main [expr {![worker?]}]
+    if {$main} {
       ::trails::dev::watch_parent
+      # before any thread: they inherit the blocked signals
+      ::trails::lifecycle::watch_signals {::tfast::tfast stop}
+      ::trails::lifecycle::run start
+      ::trails::jobs::start_threads $app
     }
-    ::tfast::tfast serve \
-      -host [config getdef web server hostname localhost] \
-      -port [config getdef web server port 3000] \
-      -workers [config getdef web server workers 1] \
-      -app [file normalize $::argv0] \
-      -log [config getdef web server log ""]
+    try {
+      ::tfast::tfast serve \
+        -host [config getdef web server hostname localhost] \
+        -port [config getdef web server port 3000] \
+        -workers [config getdef web server workers 1] \
+        -app $app \
+        -log [config getdef web server log ""]
+    } finally {
+      if {$main} {
+        ::trails::jobs::stop_threads
+      }
+      ::trails::lifecycle::run stop
+    }
   }
 }
 
@@ -272,11 +321,12 @@ Usage: ./app.tcl <command> [-config FILE]
   migrate ?dev|test|prod? apply the migrations of app/migrations
   routes ?dev|test|prod?  print the routes
   test ?-file GLOB? ?tcltest options?   run the tests (environment test)
-  generate <scaffold|domain|migration|service|controller|views> <Name> ?field:type ...? ?-force?
+  generate <scaffold|domain|migration|service|controller|views|job|mailer> <Name> ?field:type ...? ?-force?
                           generate code. Types: string text int double bool date datetime
   generate auth           the model User and its migration, for auth
   user ?env? add NAME ?-roles a,b? ?-password P?   users of auth (also: list, passwd,
                           roles NAME a,b, enable, disable, totp ?-off?, delete)
+  jobs ?env? ?work ?queue ...??   run the jobs (also: list, failed, retry ?ID|all?, clear)
   help
 }
 }
@@ -338,16 +388,26 @@ proc ::trails::run_app {} {
       set rc [catch {exec [info nameofexecutable] ./tests/all.tcl {*}$rest >@stdout 2>@stderr}]
       exit $rc
     }
-    user {
+    user - jobs {
       if {$env ne "" && $env in {dev test prod}} { ::trails::configs::setenv $env; set rest [lrange $rest 1 end] }
-      config init $config_file
-      ::trails::app::configure_log
-      ::trails::database::init
-      ::trails::app::load_app
-      if {[catch {::trails::auth::cli {*}$rest} err]} {
+      ::trails::app::boot -config $config_file -migrate 0 -quiet 1 -http 0
+      if {[catch {
+        if {$cmd eq "user"} {
+          ::trails::auth::cli {*}$rest
+        } else {
+          ::trails::jobs::cli {*}$rest
+          ::trails::lifecycle::run stop
+        }
+      } err]} {
         puts "::> $err"
         exit 1
       }
+    }
+    jobs-thread {
+      # a worker thread of the jobs, started by the server
+      ::trails::app::boot -config $config_file -migrate 0 -quiet 1 -http 0
+      ::trails::jobs::run_loop
+      ::trails::lifecycle::run stop
     }
     generate {
       if {[catch {config init $config_file}]} {

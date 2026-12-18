@@ -13,7 +13,7 @@ namespace eval ::trails::testing {
 
   variable booted 0
 
-  namespace export boot request reset_database
+  namespace export boot request reset_database mails clear_mails run_jobs
 
   # Start the application in the environment test (once per interpreter)
   # args: -config FILE -env ENV -migrate 0|1
@@ -27,6 +27,22 @@ namespace eval ::trails::testing {
     }
     ::trails::app::boot -config [dict get $opts -config] -migrate [dict get $opts -migrate] -quiet 1
     set booted 1
+  }
+
+  # The messages sent (mail transport test), and to forget them
+  proc mails {} {
+    ::trails::mail::deliveries
+  }
+
+  proc clear_mails {} {
+    ::trails::mail::clear
+  }
+
+  # Run the jobs that are due (when jobs.mode is not inline). Returns how many
+  proc run_jobs {} {
+    set n 0
+    while {[::trails::jobs::work_once]} { incr n }
+    return $n
   }
 
   # Delete the rows of the tables of the models (not the migrations')

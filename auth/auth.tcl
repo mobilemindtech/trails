@@ -9,7 +9,12 @@
 #   login: /login                 # routes of login and logout ("" for none)
 #   logout: /logout
 #   home: /                       # where a login goes without ?next=
+#   after_logout: /login          # where a logout goes
+#   min_password: 8
 #   login_rate: 10 60             # tries per seconds from one address
+#   login_view: login.html        # template of the login page (else a default one)
+#   messages:                     # of the login page: invalid, inactive, otp
+#     invalid: invalid username or password
 #   rules:                        # paths and the roles they need
 #     - path: /admin
 #       roles: admin
@@ -24,7 +29,8 @@ namespace eval ::trails::auth {
   variable log [logger::init ::trails::auth]
   variable cookie trails_session
 
-  namespace export enabled current_user login_user check require require_middleware
+  namespace export enabled current_user login_user check require require_middleware \
+    create_user set_password start_session end_session
 
   proc enabled {} {
     string is true -strict [config getdef auth enabled false]
@@ -360,7 +366,9 @@ namespace eval ::trails::auth {
 
     lassign [login_user $username $password $otp] status user
     if {$status ne "ok"} {
-      set msg [dict get {invalid {invalid username or password} inactive {user disabled} otp {authenticator code required or wrong}} $user]
+      set msgs [dict merge {invalid {invalid username or password} inactive {user disabled} otp {authenticator code required or wrong}} \
+                  [cfg messages {}]]
+      set msg [dict get $msgs $user]
       if {$json} {
         return [::tfast::render -status 401 -json [::sjson::encode dict [dict create error $msg otp [expr {$user eq "otp"}]] -tpl {error str otp bool} -indent false]]
       }
@@ -373,28 +381,80 @@ namespace eval ::trails::auth {
     } finally {
       $user destroy
     }
-    variable cookie
-    set opts [list -maxage [cfg max_age 86400] -httponly 1 -samesite Lax -path /]
-    if {[string is true -strict [cfg secure_cookie false]]} {
-      lappend opts -secure 1
-    }
     if {$json} {
       set resp [::tfast::render -json [::sjson::encode dict \
         [dict create token $token user $name roles $roles] -tpl {token str user str roles {list str}} -indent false]]
     } else {
       set resp [::tfast::redirect [next_path [dict getdef $in next ""]] 303]
     }
+    session_cookie $resp $token
+  }
+
+  proc session_cookie {resp token} {
+    variable cookie
+    set opts [list -maxage [cfg max_age 86400] -httponly 1 -samesite Lax -path /]
+    if {[string is true -strict [cfg secure_cookie false]]} {
+      lappend opts -secure 1
+    }
     ::tfast::resp cookie $resp $cookie $token {*}$opts
   }
 
-  proc logout_action {req} {
+  # The response with the session of the user (after a sign up, for
+  # example): the cookie, as a login does
+  proc start_session {resp user} {
+    session_cookie $resp [token $user]
+  }
+
+  # The response without the session
+  proc end_session {resp} {
     variable cookie
+    ::tfast::resp cookie $resp $cookie "" -maxage 0 -path /
+  }
+
+  # A new user, saved: returns the entity (destroy it). values: other
+  # fields of the model. Errors: TRAILS AUTH EXISTS, TRAILS AUTH PASSWORD
+  proc create_user {username password {roles {}} {values {}}} {
+    set username [string trim $username]
+    if {$username eq ""} {
+      return -code error -errorcode {TRAILS AUTH USERNAME} "username is required"
+    }
+    if {[string length $password] < [cfg min_password 8]} {
+      return -code error -errorcode {TRAILS AUTH PASSWORD} "the password must have [cfg min_password 8] characters or more"
+    }
+    if {[set u [find_user $username]] ne ""} {
+      $u destroy
+      return -code error -errorcode {TRAILS AUTH EXISTS} "user $username exists"
+    }
+    set m [model]
+    set values [dict merge $values [dict create username $username \
+      password [::trails::auth::password::hash $password] roles [join [parse_roles $roles] ,]]]
+    if {[has_field active] && ![dict exists $values active]} { dict set values active 1 }
+    set u [$m new {*}$values]
+    try {
+      $u save
+    } on error {err opts} {
+      $u destroy
+      return -options $opts $err
+    }
+    return $u
+  }
+
+  # Change the password (ends the other sessions)
+  proc set_password {user password} {
+    if {[string length $password] < [cfg min_password 8]} {
+      return -code error -errorcode {TRAILS AUTH PASSWORD} "the password must have [cfg min_password 8] characters or more"
+    }
+    $user prop password [::trails::auth::password::hash $password]
+    $user save
+  }
+
+  proc logout_action {req} {
     if {[wants_html $req]} {
-      set resp [::tfast::redirect [cfg login /login] 303]
+      set resp [::tfast::redirect [cfg after_logout [cfg login /login]] 303]
     } else {
       set resp [::tfast::render -status 204]
     }
-    ::tfast::resp cookie $resp $cookie "" -maxage 0 -path /
+    end_session $resp
   }
 
   # ---- users from the command line: ./app.tcl user ...
@@ -418,18 +478,10 @@ namespace eval ::trails::auth {
         }
       }
       add {
-        if {[set u [find_user $name]] ne ""} {
-          $u destroy
-          return -code error "user $name exists"
-        }
         set roles [dict getdef $opts -roles ""]
         set pw [dict getdef $opts -password ""]
         if {$pw eq ""} { set pw [ask_password] }
-        set values [dict create username $name password [::trails::auth::password::hash $pw] roles [join [parse_roles $roles] ,]]
-        if {[has_field active]} { dict set values active 1 }
-        set u [$m new {*}$values]
-        $u save
-        $u destroy
+        [create_user $name $pw $roles] destroy
         puts "::> user $name created"
       }
       default {
@@ -442,8 +494,7 @@ namespace eval ::trails::auth {
             passwd {
               set pw [dict getdef $opts -password ""]
               if {$pw eq ""} { set pw [ask_password] }
-              $u prop password [::trails::auth::password::hash $pw]
-              $u save
+              set_password $u $pw
               puts "::> password of $name changed"
             }
             roles {

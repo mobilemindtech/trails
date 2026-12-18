@@ -14,6 +14,7 @@ package require tools
 #       allowed-methods {hello get,post}    ;# action methods (default: any)
 #       filters {* {auth enter *} save {audit leave post}}
 #       roles {* user delete admin index {}}   ;# or "admin,root" for every action
+#       inject {CartService {mail OrderMailer}}  ;# variables cartService and mail
 #     }
 #     method hello {req} { my render -text "hello, [req param $req name]" }
 #   }
@@ -50,7 +51,7 @@ namespace eval ::trails::controllers {
   }
 
   # methods of controllers that are not actions
-  variable Reserved {enter leave recover destroy on_open on_message on_binary on_close}
+  variable Reserved {enter leave recover destroy view_context on_open on_message on_binary on_close}
 
   namespace export Controller AppController
 
@@ -63,7 +64,17 @@ namespace eval ::trails::controllers {
     if {[llength $args] % 2} {
       return -code error -errorcode {TRAILS CONTROLLER} "Controller: options must be names and values"
     }
-    uplevel 1 {superclass ::trails::controllers::AppController}
+    # a subclass of another controller keeps it (superclass before Controller)
+    set cls [uplevel 1 self]
+    set inherits 0
+    foreach c [info class superclasses $cls] {
+      if {$c eq "::trails::controllers::AppController" || [::trails::controllers::descends $c]} {
+        set inherits 1
+      }
+    }
+    if {!$inherits} {
+      uplevel 1 {superclass ::trails::controllers::AppController}
+    }
     set cfg {}
     foreach {k v} $args {
       dict set cfg [string trimleft $k -] $v
@@ -71,14 +82,30 @@ namespace eval ::trails::controllers {
     dict set CtrlConfigs [uplevel 1 self] $cfg
   }
 
+  proc descends {cls} {
+    set queue [list $cls]
+    while {[llength $queue]} {
+      set queue [lassign $queue c]
+      if {$c eq "::trails::controllers::AppController"} { return 1 }
+      lappend queue {*}[info class superclasses $c]
+    }
+    return 0
+  }
+
   proc config_of {cls} {
     variable CtrlConfigs
     set cfg {}
     # the configs of the superclasses, then the class's
+    # inject adds up: the services of the superclasses and the class's
+    set inject {}
     foreach c [lreverse [concat [list $cls] [all_superclasses $cls]]] {
       if {[dict exists $CtrlConfigs $c]} {
         set cfg [dict merge $cfg [dict get $CtrlConfigs $c]]
+        lappend inject {*}[dict getdef [dict get $CtrlConfigs $c] inject {}]
       }
+    }
+    if {[llength $inject]} {
+      dict set cfg inject [lsort -unique $inject]
     }
     return $cfg
   }
@@ -103,7 +130,9 @@ namespace eval ::trails::controllers {
       set queue [lassign $queue cls]
       if {$cls in $result} { continue }
       lappend queue {*}[info class subclasses $cls]
-      if {![string is true -strict [dict getdef [config_of $cls] abstract false]]} {
+      # abstract is of the class itself, not inherited
+      variable CtrlConfigs
+      if {![string is true -strict [dict getdef [dict getdef $CtrlConfigs $cls {}] abstract false]]} {
         lappend result $cls
       }
     }
@@ -232,11 +261,13 @@ namespace eval ::trails::controllers {
         set scls [dict get $Cfg service]
       }
       if {$scls ne "" && [info object isa class $scls]} {
-        set Service [$scls new]
+        set Service [::trails::di::get $scls]
         set var [string tolower [string index $Name 0]][string range $Name 1 end]Service
-        oo::define $cls variable -append $var
+        ::trails::di::declare [::trails::di::App_classes $cls] $var
         set [my varname $var] $Service
       }
+      # the option inject: other services, mailers...
+      ::trails::di::inject [self] [dict getdef $Cfg inject {}]
     }
 
     # ---- routes
@@ -543,13 +574,19 @@ namespace eval ::trails::controllers {
       ::trails::views::render $name [my Trails_ctx $ctx] $folder
     }
 
-    # what every template gets, besides the model
+    # what every template gets, besides the model: controller, action,
+    # base, env, and the dict of the method view_context, when the
+    # controller has one (the user and the cart of a layout, for example)
     method Trails_ctx {ctx} {
-      dict merge [dict create \
-                    controller $Folder \
-                    action $Action \
-                    base [expr {$Base eq "" ? "/" : $Base}] \
-                    env [::trails::configs::getenv]] $ctx
+      set base [dict create \
+                  controller $Folder \
+                  action $Action \
+                  base [expr {$Base eq "" ? "/" : $Base}] \
+                  env [::trails::configs::getenv]]
+      if {"view_context" in [info object methods [self] -all]} {
+        set base [dict merge $base [my view_context $Request]]
+      }
+      dict merge $base $ctx
     }
 
     method redirect {url {status 302}} {
@@ -594,8 +631,17 @@ namespace eval ::trails::controllers {
       ::tfast::req param $req $name $default
     }
 
-    method service {} {
-      return $Service
+    # The service of the controller, or the instance of a service by name
+    method service {{name ""}} {
+      if {$name eq ""} {
+        return $Service
+      }
+      ::trails::di::get $name
+    }
+
+    # The instance of a mailer by name
+    method mailer {name} {
+      ::trails::di::get $name
     }
 
     # The model of the controller: the option domain, the service's, else

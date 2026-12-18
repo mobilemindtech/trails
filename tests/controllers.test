@@ -190,4 +190,14 @@ test scaffold_json {} -setup {
   list [st $a] [hdr $a location] $list $one $upd [body $starred] [hdr $starred X-Tag] [st $bad] [body $bad] [st $del] [st $miss] [body $miss]
 } -result {201 /note/1 {[{"id":1,"title":"a","stars":4,"done":true},{"id":2,"title":"b","stars":1,"done":null}]} {{"id":1,"title":"a","stars":4,"done":true}} {{"id":2,"title":"b","stars":9,"done":null}} {[{"id":1,"title":"a","stars":4,"done":true},{"id":2,"title":"b","stars":9,"done":null}]} starred 422 {{"errors":{"title":"title is required"}}} 204 404 {{"error":"Not Found"}}}
 
+test booleans_stored_as_1_0 {true of JSON, on and off of forms: 1 and 0 in the database} -setup {
+  ::trails::testing::reset_database
+} -body {
+  request POST /note -json {{"title": "a", "done": true}} -accept application/json
+  request POST /note -form {title b done on}
+  request POST /note -form {title c done off}
+  request POST /note -json {{"title": "d", "done": false}} -accept application/json
+  $::tcldb::ds select {select title_, done_ from note order by id_}
+} -result {{a 1} {b 1} {c 0} {d 0}}
+
 cleanupTests

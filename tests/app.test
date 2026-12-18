@@ -1,0 +1,118 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+::trails::testing::boot
+namespace import ::trails::testing::*
+
+test lifecycle_boot {boot runs once, start and stop do not run in tests} -body {
+  set ::hooks
+} -result boot
+
+test lifecycle_stop {} -body {
+  ::trails::lifecycle::run stop
+  ::trails::lifecycle::run stop
+  set ::hooks
+} -result {boot stop}
+
+test lifecycle_unknown_event {} -body {
+  trails::on later {}
+} -returnCodes error -match glob -result {unknown event later*}
+
+test di_singletons_and_cycles {controllers, services and mailers share instances} -body {
+  dict get [request GET /note/wiring] body
+} -result {{"same":true,"cycle":true,"mailer":true}}
+
+test di_unknown {} -body {
+  ::trails::di::get NoSuchService
+} -returnCodes error -match glob -result {cannot inject NoSuchService*}
+
+test mailer_templates {html and text from views/mailers/noteMailer, test transport} -setup {
+  reset_database
+  clear_mails
+} -body {
+  set id [[::domain::Note new title Olá stars 1] save]
+  [::trails::di::get NoteMailer] created 1
+  set m [lindex [mails] 0]
+  list [llength [mails]] [dict get $m to] [dict get $m from] [dict get $m subject] \
+    [string trim [dict get $m html]] [string trim [dict get $m text]]
+} -result {1 ana@example.com {Notes <notes@example.com>} {Nota: Olá} {<p>Nova nota: Olá</p>} {Nova nota: Olá}}
+
+test mail_checks {} -body {
+  list [catch {::trails::mail::send -subject x -from a@b} e1] $e1 \
+    [catch {::trails::mail::send -to a@b -from a@b -subject "x\r\nBcc: y@z"} e2] $e2
+} -result {1 {a message needs -to, -cc or -bcc} 1 {invalid subject}}
+
+test mail_mime {the MIME text of a message with html, text and an attachment} -body {
+  set tok [::trails::mail::build [dict create text "olá" html "<b>olá</b>" attachments {{a.txt text/plain abc}}]]
+  set out [mime::buildmessage $tok]
+  mime::finalize $tok -subordinates all
+  list [regexp {multipart/mixed} $out] [regexp {multipart/alternative} $out] \
+    [regexp {ol=C3=A1} $out] [regexp {filename="a.txt"} $out]
+} -result {1 1 1 1}
+
+test jobs_inline {mode inline (test): enqueue runs the job, with injection} -body {
+  set ::tally {}
+  ::trails::jobs::enqueue Tally 7
+  set ::tally
+} -result {7 1}
+
+test jobs_queue {mode thread: kept in trails_jobs, run by a worker; retries then failed} -setup {
+  ::trails::configs::config set jobs mode thread
+  set ::tally {}
+} -body {
+  ::trails::jobs::enqueue Tally 1
+  ::trails::jobs::enqueue Tally 2 -in 3600
+  ::trails::jobs::enqueue Tally boom
+  set ran [run_jobs]
+  set rows [$::tcldb::ds select {select job_, args_, status_, attempts_ from trails_jobs order by id_}]
+  # the failed one again, now: second and last attempt
+  $::tcldb::ds exec {update trails_jobs set run_at_ = 0 where status_ = 'pending' and args_ = 'boom'}
+  run_jobs
+  list $ran $::tally $rows [$::tcldb::ds select {select args_, status_, attempts_ from trails_jobs order by id_}]
+} -cleanup {
+  ::trails::configs::config set jobs mode inline
+  $::tcldb::ds exec {delete from trails_jobs}
+} -result {2 {1 1} {{::jobs::Tally 2 pending 0} {::jobs::Tally boom pending 1}} {{2 pending 0} {boom failed 2}}}
+
+test jobs_every {a job with every stays in the table, pending again} -setup {
+  ::trails::configs::config set jobs mode thread
+  set ::ticks 0
+} -body {
+  ::trails::jobs::prepare
+  ::trails::jobs::prepare
+  set n [$::tcldb::ds select_one {select count(*) from trails_jobs where job_ = '::jobs::Tick'}]
+  run_jobs
+  set at [$::tcldb::ds select_one {select run_at_ - :now from trails_jobs where job_ = '::jobs::Tick'} [dict create now [clock seconds]]]
+  list $n $::ticks [expr {$at >= 58 && $at <= 60}] [run_jobs]
+} -cleanup {
+  ::trails::configs::config set jobs mode inline
+  $::tcldb::ds exec {delete from trails_jobs}
+} -result {1 1 1 0}
+
+test mail_later {::trails::mail::later: a job that sends} -setup {
+  reset_database
+  clear_mails
+} -body {
+  [::domain::Note new title Later stars 1] save
+  ::trails::mail::later NoteMailer created 1
+  dict get [lindex [mails] 0] subject
+} -result {Nota: Later}
+
+test load_files_out_of_order {a superclass defined in a file that comes later} -setup {
+  set d [file join [::tcltest::temporaryDirectory] load_order]
+  file mkdir $d
+  ::tcltest::makeFile {oo::class create ::LoadA { superclass ::LoadB }} a.tcl $d
+  ::tcltest::makeFile {oo::class create ::LoadB { superclass ::LoadC }} b.tcl $d
+  ::tcltest::makeFile {oo::class create ::LoadC {}} c.tcl $d
+  ::tcltest::makeFile {oo::class create ::LoadD { superclass ::Missing }} d.tcl $d
+} -body {
+  ::trails::app::load_files [lmap f {a b c} { file join $d $f.tcl }]
+  set ok [info class superclasses ::LoadA]
+  set r [catch {::trails::app::load_files [list [file join $d d.tcl]]} err]
+  list $ok $r $err
+} -cleanup {
+  foreach c {::LoadA ::LoadB ::LoadC} { catch {$c destroy} }
+  file delete -force $d
+} -result {::LoadB 1 {::Missing does not refer to an object}}
+
+cleanupTests

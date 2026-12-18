@@ -1,194 +1,180 @@
-#!/bin/tclsh
+package require TclOO
 
-package require logger
-
-source $::env(TRAILS_HOME)/database/sql.tcl
-source $::env(TRAILS_HOME)/database/db.tcl
-
+# Services: the business logic of a model.
+#
+# namespace eval ::services {
+#   oo::class create PersonService {
+#     Service {
+#       domain ::domain::Person   ;# default: ::domain::<Name> of <Name>Service
+#     }
+#     method adults {} { my list {age >= :n} {n 18} }
+#   }
+# }
+#
+# The controller PersonController gets the service PersonService in the
+# variable personService, and from [my service].
 namespace eval ::trails::services {
 
-    #rename unknown __unknown__
+  variable Configs {}
 
-    catch {
-	oo::class create Service {
-	    variable domain slog	
-	}		
+  namespace export Service AppService
+
+  # Declare a service, in the body of its class
+  proc Service {{cfg {}}} {
+    variable Configs
+    uplevel 1 {superclass ::trails::services::AppService}
+    dict set Configs [uplevel 1 self] $cfg
+  }
+
+  proc config_of {cls} {
+    variable Configs
+    foreach c [concat [list $cls] [info class superclasses $cls]] {
+      if {[dict exists $Configs $c]} {
+        return [dict get $Configs $c]
+      }
+    }
+    return {}
+  }
+
+  # The class of the domain of a service class: from its config, else
+  # ::domain::<Name> for <Name>Service. "" when there is none
+  proc domain_of {cls} {
+    set cfg [config_of $cls]
+    if {[dict exists $cfg domain]} {
+      set d [dict get $cfg domain]
+      if {![string match ::* $d]} {
+        set d ::domain::$d
+      }
+      return $d
+    }
+    set name [namespace tail $cls]
+    if {[string match *Service $name]} {
+      set d ::domain::[string range $name 0 end-7]
+      if {[::trails::domain::is_model $d]} {
+        return $d
+      }
+    }
+    return ""
+  }
+
+  catch {
+    oo::class create AppService {}
+  }
+
+  oo::define AppService {
+    variable Domain
+
+    constructor {args} {
+      set Domain [::trails::services::domain_of [info object class [self]]]
     }
 
-    namespace export Service
+    # The model class
+    method domain {} {
+      if {![info exists Domain] || $Domain eq ""} {
+        set Domain [::trails::services::domain_of [info object class [self]]]
+      }
+      if {$Domain eq ""} {
+        return -code error -errorcode {TRAILS SERVICE} \
+          "[info object class [self]] has no domain"
+      }
+      return $Domain
+    }
 
-    oo::define Service {
+    # Entities, with the arguments of find_all: ?where? ?params? ?options?
+    method list {args} {
+      [my domain] find_all {*}$args
+    }
 
-	constructor {args} {
-	    my variable domain slog
+    # An entity by its key, or ""
+    method get {id args} {
+      if {$id eq ""} { return "" }
+      [my domain] get $id {*}$args
+    }
 
-	    foreach {k v} $args {
-		switch -regexp -- $v {
-		    -domain|domain {
-			set domain $v
-		    }
-		}
-	    }
+    method find {args} {
+      [my domain] find {*}$args
+    }
 
-	    set slog [logger::init Service]
-	}
+    method count {args} {
+      [my domain] count {*}$args
+    }
 
-	method get_domain_info {entity} {
-	    my variable domain
-	    
-	    set table [my get_table_name]
-	    set vals [dict create]
-	    set kname ""
-	    set kval ""
-	    set kfield ""
-	    set columns [my get_columns]
+    method exists {args} {
+      [my domain] exists {*}$args
+    }
 
-	    foreach {fieldname defs} $columns {
-		set colname [lindex $defs 0]		
-		if {[lsearch -exact [string range $defs 1 end] key] >= 0} {
-		    set kname $colname
-		    set kfield $fieldname
-		    if {[dict exists $entity $fieldname]} {
-			set kval [dict get $entity $fieldname]
-		    }
-		}
-		if {[dict exists $entity $fieldname]} {
-		    dict set vals $colname [dict get $entity $fieldname]
-		}
-	    }
+    # A new entity, not saved, with the fields found in values (a dict
+    # that can have other keys, as a form)
+    method build {values} {
+      set cls [my domain]
+      $cls new {*}[::trails::domain::pick $cls $values]
+    }
 
-	    dict create table $table vals $vals key [list $kname $kval]	kname $kname kval $kval kfield $kfield
-	}
+    # Save a new entity made from values. Returns the entity
+    method create {values} {
+      set entity [my build $values]
+      try {
+        my validate $entity
+        $entity save
+      } on error {err opts} {
+        $entity destroy
+        return -options $opts $err
+      }
+      return $entity
+    }
 
-	method get_columns {} {
-	    my variable domain
-	    set columns [dict create]
-	    foreach {fieldname defs} [dict get $domain fields] { 
-		set coldefs [lindex $defs 0]
-		dict set columns $fieldname $coldefs 		
-	    }	
+    # Change the entity of the key with the fields found in values.
+    # Returns the entity, or "" when there is no such entity
+    method update {id values} {
+      set entity [my get $id]
+      if {$entity eq ""} { return "" }
+      try {
+        $entity props {*}[::trails::domain::pick [my domain] $values]
+        my validate $entity
+        $entity save
+      } on error {err opts} {
+        $entity destroy
+        return -options $opts $err
+      }
+      return $entity
+    }
 
-	    return $columns
-	}
+    # Delete the entity of the key. Returns 1, or 0 when there is none
+    method delete {id} {
+      set entity [my get $id]
+      if {$entity eq ""} { return 0 }
+      try {
+        $entity delete
+      } finally {
+        $entity destroy
+      }
+      return 1
+    }
 
-	method get_table_name {} {
-	    my variable domain
-	    dict get $domain table_name
-	}
+    method save {entity} {
+      my validate $entity
+      $entity save
+      return $entity
+    }
 
-	method row_to_domain {row} {
-	    set columns [my get_columns]
-	    set entity [dict create]
-	    set i 0
-	    foreach {field _} $columns {
-		dict set entity $field [lindex $row $i]
-		incr i
-	    }
-	    return $entity
-	}
+    # Override to check an entity before it is saved: raise an error with
+    # the errorcode {TRAILS VALIDATION} and a dict {field message ...}
+    method validate {entity} {}
 
-	method save args { 
-	    set entity [lindex $args 0]
-	    set data [my get_domain_info $entity]
-	    dict with data {		
-		set id [::trails::database::db::insert $table $vals]				
-		dict set entity $kfield $id
-		return $entity
-	    }
-	} 
+    # Run the body in a transaction, in the caller's scope
+    method with_transaction {args} {
+      tailcall [my domain] with_transaction {*}$args
+    }
 
-	method update args {
-	    set entity [lindex $args 0]
-	    set data [my get_domain_info $entity]
-	    dict with data {		
-		::trails::database::db::update $table $key $vals
-	    }
-	}
+    method with_new_transaction {args} {
+      tailcall [my domain] with_new_transaction {*}$args
+    }
+  }
 
-	method delete args {
-	    set entity [lindex $args 0]
-	    set data [my get_domain_info $entity]
-	    dict with data {		
-		::trails::database::db::delete $table $key
-	    }
-	}
-
-	method get args {
-	    set id [lindex $args 0]	
-	    set data [my get_domain_info {}]
-	    dict with data {
-		my find "$kname = ?" $id
-	    }
-	}
-
-	method count args {
-	    set table_name [my get_table_name]
-	    set columns [my get_columns]
-
-	    set upl 2
-	    set idx [lsearch -exact $args -uplevel]
-	    if {$idx >= 0} {
-		set upl [lindex $args [expr {$idx + 1}]]
-	    }
-
-	    set sql [::trails::database::sql::build $table_name $columns {*}$args -uplevel $upl -count]
-	    set row [::trails::database::db::raw_sql_first $sql] 
-	    if {$row == ""} {
-		return 0
-	    }
-	    lindex $row 0   		
-	}
-
-	method exists args {
-	    set count [my count {*}$args]
-	    expr {$count > 0}
-	}
-
-	method with_transaction args {
-	    return {with_transaction}
-	}
-
-	method with_new_transaction args {
-	    return {with_new_transaction}
-	}
-
-	method find_all args {
-	    set table_name [my get_table_name]
-	    set columns [my get_columns]
-
-	    set upl 2
-	    set idx [lsearch -exact $args -uplevel]
-	    if {$idx >= 0} {
-		set upl [lindex $args [expr {$idx + 1}]]
-	    }
-
-	    set sql [::trails::database::sql::build $table_name $columns {*}$args -uplevel $upl]
-	    set rows [::trails::database::db::raw_sql $sql] 
-	    if {$rows == ""} {
-		return [list]
-	    }
-	    lmap row $rows { my row_to_domain $row }  	
-	}
-
-	method find args {
-	    set table_name [my get_table_name]
-	    set columns [my get_columns]
-
-	    lappend args {limit 1 offset 0}
-	    set sql [::trails::database::sql::build $table_name $columns {*}$args]
-	    set row [::trails::database::db::raw_sql_first $sql] 
-	    if {$row == ""} {
-		return {}
-	    }
-	    my row_to_domain $row
-	}		
-    }	
+  # Raise a validation error: errors is a dict {field message ...}
+  proc invalid {errors} {
+    return -code error -level 2 -errorcode [list TRAILS VALIDATION $errors] \
+      "invalid: [join [dict values $errors] {; }]"
+  }
+  namespace export invalid
 }
-
-
-
-
-
-#services::find {id = ? and name = ?} {$id $name} {group by name} {order by name}
-#
-#services::find_all {id = ? and name = ?} {$id $name} {group by name} {order by name} {limit 10 offset 10}

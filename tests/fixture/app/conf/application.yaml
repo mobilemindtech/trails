@@ -1,0 +1,28 @@
+---
+log:
+  level: warn
+web:
+  server:
+    port: 5199
+  template:
+    views: ./app/views
+    errors:
+      - status: 404
+        template: 404.html
+      - status: '*'
+        template: error.html
+  public:
+    assets:
+      - ./app/assets
+  routes:
+    - path: /configured
+      methods: get
+      handler: Pages.hello
+    - path: /plain
+      methods: get,post
+      handler: ::plain_handler
+datasource:
+  test:
+    driver: sqlite3
+    database: ':memory:'
+    pool_size: 1

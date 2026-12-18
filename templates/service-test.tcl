@@ -1,23 +1,26 @@
 package require tcltest
-package require tools
-
-namespace import ::tools::assert::*
 namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] .. helper.tcl]
 
-proc setup {} {
-    
-}
+set values __SAMPLE__
+set service [::services::__NAME__Service new]
 
-proc cleanup {} {
-    
-}
+test __VAR___service_crud {} -setup {
+  ::trails::testing::reset_database __TABLE__
+} -body {
+  set e [$service create $values]
+  set id [$e prop id]
+  $e destroy
 
-test __DOMAIN_NAME__Service_test {} \
-    -setup { setup } \
-    -cleanup { cleanup } \
-    -body {
-	return 1
-    } \
-    - result 1
+  set n1 [llength [set all [$service list]]]
+  foreach it $all { $it destroy }
+
+  set e [$service update $id $values]
+  set updated [expr {$e ne ""}]
+  $e destroy
+
+  set deleted [$service delete $id]
+  list $n1 $updated $deleted [$service count]
+} -result {1 1 1 0}
 
 cleanupTests

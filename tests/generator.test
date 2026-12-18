@@ -1,0 +1,70 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+
+set gdir [makeDirectory generated]
+
+proc slurp {f} {
+  set fd [open [file join $::gdir $f] r]
+  set t [read $fd]
+  close $fd
+  string trimright $t \n
+}
+
+proc in_gdir {script} {
+  set old [pwd]
+  cd $::gdir
+  try { uplevel 1 $script } finally { cd $old }
+}
+
+test generate_scaffold_files {} -body {
+  in_gdir {
+    ::trails::template::generator::generate scaffold BlogPost title:string body:text views:int published:bool score:double -driver sqlite3
+    lsort [lmap f [::trails::testing::find_tests . *] { string range $f 2 end }]
+  }
+} -result {app/controllers/BlogPostController.tcl app/domain/blogPost.tcl app/migrations/001_create_blog_post.sql app/services/BlogPostService.tcl app/views/blogPost/create.html app/views/blogPost/edit.html app/views/blogPost/form.html app/views/blogPost/index.html app/views/blogPost/show.html app/views/templates/main.html tests/all.tcl tests/controllers/BlogPostController.test tests/domain/BlogPost.test tests/helper.tcl tests/services/BlogPostService.test}
+
+test generate_migration_sql {} -body {
+  in_gdir { slurp app/migrations/001_create_blog_post.sql }
+} -result {-- BlogPost
+create table blog_post (
+  id_ integer primary key autoincrement,
+  title_ varchar(255),
+  body_ text,
+  views_ integer,
+  published_ boolean,
+  score_ double precision
+);}
+
+test generate_domain_loads {the generated model is a valid model of tcldb} -body {
+  in_gdir {
+    namespace eval ::domain {}
+    uplevel #0 [list source app/domain/blogPost.tcl]
+    list [::trails::domain::fields ::domain::BlogPost] [::trails::domain::key ::domain::BlogPost]
+  }
+} -result {{id title body views published score} id}
+
+test generate_keeps_files {} -body {
+  in_gdir {
+    set fd [open app/services/BlogPostService.tcl w]; puts $fd changed; close $fd
+    ::trails::template::generator::generate service BlogPost
+    slurp app/services/BlogPostService.tcl
+  }
+} -result changed -output {::> skip ./app/services/BlogPostService.tcl: it exists (use -force to replace)
+::> skip ./tests/services/BlogPostService.test: it exists (use -force to replace)
+}
+
+test generate_mysql_key {} -body {
+  in_gdir {
+    ::trails::template::generator::generate migration Tag name -driver mysql
+    lindex [split [slurp app/migrations/002_create_tag.sql] \n] 2
+  }
+} -result {  id_ int primary key auto_increment,} -output {::> create ./app/migrations/002_create_tag.sql
+}
+
+test generate_bad_type {} -body {
+  ::trails::template::generator::generate domain X a:blob
+} -returnCodes error -match glob -result {unknown type blob*}
+
+removeDirectory generated
+cleanupTests

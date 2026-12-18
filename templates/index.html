@@ -1,20 +1,38 @@
-{% extends "../templates/main.html" %}
+{% extends ../templates/main.html %}
+
+{% block title %}__NAME__{% endblock %}
 
 {% block body %}
-
-<div class="card">
-  <div class="card-header">
-    <h5>
-      __DOMAIN_NAME__
-    </h5>
-    <a href="/__DOMAIN_VAR__/create" class="btn btn-sm btn-primary">
-      Create
-      <i class="fa fa-plus"></i>
-    </a>
+<div class="card text-dark text-start">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <h5 class="mb-0">__NAME__</h5>
+    <a href="{{base}}/create" class="btn btn-sm btn-primary">New <i class="fa fa-plus"></i></a>
   </div>
   <div class="card-body">
-    stuffs
+    <table class="table table-sm align-middle">
+      <thead>
+        <tr>
+          <th>id</th>
+__HEADERS__
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+{% for it in items %}
+        <tr>
+          <td>{{it.id}}</td>
+__CELLS__
+          <td class="text-end">
+            <a href="{{base}}/{{it.id}}" class="btn btn-sm btn-outline-secondary"><i class="fa fa-eye"></i></a>
+            <a href="{{base}}/{{it.id}}/edit" class="btn btn-sm btn-outline-primary"><i class="fa fa-pencil"></i></a>
+          </td>
+        </tr>
+{% endfor %}
+{% if not items %}
+        <tr><td colspan="__COLSPAN__" class="text-muted">Nothing here yet</td></tr>
+{% endif %}
+      </tbody>
+    </table>
   </div>
 </div>
-
 {% endblock %}

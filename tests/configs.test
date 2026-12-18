@@ -1,0 +1,51 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+
+namespace import ::trails::configs::config
+
+test config_expand_env {} -body {
+  set ::env(TRAILS_T1) abc
+  unset -nocomplain ::env(TRAILS_T2)
+  ::trails::configs::expand_env {a ${TRAILS_T1} b ${TRAILS_T2} c ${TRAILS_T2:-def} d ${TRAILS_T1:-x} $x}
+} -result {a abc b  c def d abc $x}
+
+test config_load_get {} -body {
+  config load_string "a:\n  b: 1\n  c: \${TRAILS_T1}\n"
+  list [config get a b] [config get a c] [config getdef a z 9] [config exists a b] [config exists a z]
+} -result {1 abc 9 1 0}
+
+test config_get_missing {} -body {
+  config get a nope
+} -returnCodes error -result {config not found: a.nope}
+
+test config_env {} -body {
+  set old [config getenv]
+  config setenv prod
+  set r [list [config getenv] [config is_prod] [config is_dev]]
+  config setenv $old
+  set r
+} -result {prod 1 0}
+
+test config_env_invalid {} -body {
+  config setenv staging
+} -returnCodes error -match glob -result {invalid environment staging*}
+
+test datasource_settings_new_format {} -body {
+  config load_string "datasource:\n  dev:\n    driver: mysql\n    database: app\n    host: h\n    user: u\n    password: p\n"
+  set s [::trails::database::settings dev]
+  list [dict get $s driver] [::trails::database::connection_args $s]
+} -result {mysql {-db app -host h -user u -passwd p}}
+
+test datasource_settings_old_format {} -body {
+  config load_string "datasource:\n  dev:\n    type: sqlite\n    database:\n      db: ./x.db\n"
+  set s [::trails::database::settings dev]
+  list [dict get $s driver] [::trails::database::connection_args $s]
+} -result {sqlite3 ./x.db}
+
+test datasource_none {} -body {
+  config load_string "web:\n  a: 1\n"
+  ::trails::database::settings dev
+} -result {}
+
+cleanupTests

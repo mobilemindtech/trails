@@ -1,283 +1,292 @@
-
-package provide trails 0.1
-
-
-set ::env(TRAILS_HOME) [expr {[file exists "./.tcl/trails"] == 1 ? "./.tcl/trails" : "./"}]
-
-package require tfast
+package require Tcl 9
 package require logger
+package require tfast
+package require tcldb
+package require sjson
+package require tools
 package require SimpleTemplater
 
-source $::env(TRAILS_HOME)/configs/configs.tcl
-source $::env(TRAILS_HOME)/dev/watch.tcl
-source $::env(TRAILS_HOME)/database/migrations.tcl
-source $::env(TRAILS_HOME)/controllers/controller.tcl
-source $::env(TRAILS_HOME)/services/service.tcl
-source $::env(TRAILS_HOME)/database/db.tcl
-source $::env(TRAILS_HOME)/template_generator.tcl
-source $::env(TRAILS_HOME)/domain/active_record.tcl
+namespace eval ::trails {
+  variable home [file dirname [file normalize [info script]]]
+  variable version 0.2
+}
+set ::env(TRAILS_HOME) $::trails::home
 
-namespace import ::trails::configs::*
-namespace import ::tfast::*
-namespace import ::trails::controllers::AppController
-namespace import ::trails::template::generator::*
+foreach f {
+  configs/configs.tcl
+  database/datasource.tcl
+  domain/active_record.tcl
+  services/service.tcl
+  views/views.tcl
+  controllers/controller.tcl
+  filters/filters.tcl
+  testing/testing.tcl
+  dev/reloader.tcl
+  template_generator.tcl
+} {
+  source [file join $::trails::home $f]
+}
+
+# what applications use, in the global namespace
+namespace eval :: {
+  namespace import ::tfast::req ::tfast::resp ::tfast::render ::tfast::redirect
+}
 
 namespace eval ::trails {
-    namespace export run_app
+  namespace export run_app
+  namespace import ::trails::configs::config
 }
-
-# load controllres
-
-foreach f [glob ./app/domain/*.tcl] {
-    set fname [file tail $f]
-    if {[config getenv] == "dev"} {
-	puts "::> load domain $f"
-    }
-    source $f
-}
-
-foreach f [glob ./app/services/*.tcl] {
-    set fname [file tail $f]
-    if {[config getenv] == "dev"} {
-	puts "::> load service $f"
-    }
-    source $f
-}
-
-foreach f [glob ./app/controllers/*.tcl] {
-    set fname [file tail $f]
-    if {[config getenv] == "dev"} {
-	puts "::> load controller $f"
-    }
-    source $f
-}
-
-# load filters
-foreach f [glob $::env(TRAILS_HOME)/filters/*.tcl] {
-    set fname [file tail $f]
-    if {[config getenv] == "dev"} {
-	puts "::> load filter $f"
-    }
-    source $f
-}
-
-namespace import ::trails::filters::*
 
 namespace eval ::trails::app {
-	
+
+  namespace import ::trails::configs::config
+
+  variable log [logger::init ::trails::app]
+  variable routes {}
+  variable loaded 0
+
+  # Is this interpreter a worker thread of tfast (that reads the script
+  # of the application again)?
+  proc worker? {} {
+    expr {[info exists ::tfast::http::server::WORKER] && $::tfast::http::server::WORKER ne ""}
+  }
+
+  # The files of the application, in the global namespace
+  proc load_app {} {
+    variable loaded
+    if {$loaded} { return }
+    set loaded 1
+    foreach dir {domain services controllers} {
+      foreach f [lsort [glob -nocomplain -directory ./app/$dir -types f *.tcl]] {
+        uplevel #0 [list source $f]
+      }
+    }
+  }
+
+  # Start the application, without serving:
+  #   configuration, database, files of the application, routes.
+  # args: -config FILE  -migrate 0|1|auto  -quiet 0|1
+  proc boot {args} {
     variable log
-    set log [logger::init ::trails::app]
+    variable routes
+    set opts [dict merge {-config "" -migrate auto -quiet 0} $args]
 
-    proc configure_routes {} {
-	variable log
+    config init [dict get $opts -config]
 
-	tfast register routes [config get web routes]
-	
-	foreach cls [info class subclasses AppController] {
-	    set obj [$cls new]
-	    $obj controller_configure
-	    tfast register scaffold $obj
-	}
+    set level [config getdef log level info]
+    if {[info exists ::env(TRAILS_LOG_LEVEL)] && $::env(TRAILS_LOG_LEVEL) ne ""} {
+      set level $::env(TRAILS_LOG_LEVEL)
+    }
+    logger::setlevel $level
 
-	tfast print -all
+    if {[::trails::database::init]} {
+      set migrate [dict get $opts -migrate]
+      if {$migrate eq "auto"} {
+        set migrate [expr {![worker?] && [::trails::database::auto_migrate?]}]
+      }
+      if {$migrate} {
+        ::trails::database::migrate
+      }
     }
 
-    proc configure_public {} {
+    load_app
+    set routes [configure_http]
 
-	set public_paths [config get web public assets]
-	set public_exts [config get web public extensions]
+    if {![dict get $opts -quiet] && ![worker?]} {
+      print_routes $routes
+    }
+  }
 
-	foreach dir $public_paths {
-	    tfast register public dir $dir
-	}
-	tfast register public extension $public_exts	
+  # Filters, middlewares, public files, error pages and routes
+  proc configure_http {} {
+    ::tfast::tfast register filter proc {enter ::trails::filters::method_override}
+
+    foreach mw [config getdef web middlewares {}] {
+      register_middleware $mw
     }
 
-    proc register_filters {} {
-	tfast register filter instance [FilterJson new]
-	tfast register filter instance [FilterHtmlTemplate new]
+    foreach dir [config getdef web public assets {}] {
+      if {[file isdirectory $dir]} {
+        ::tfast::tfast register public dir $dir
+      }
+    }
+    set exts [config getdef web public extensions *]
+    if {$exts ne "*" && $exts ne ""} {
+      ::tfast::tfast register public extension $exts
     }
 
-    proc http_serve {} {
+    ::trails::filters::register_error_pages
 
-	variable log
-	variable ServerSocket
+    set routes [::trails::controllers::register_all]
+    lappend routes {*}[register_config_routes]
 
-	set port [config get web server port]	
-	set workers [config get web server workers]
-	set hostname [config get web server workers]
-	set backend [config get web server backend]
-	set pool_size [config get datasource [config getenv] pool_size]
-
-	
-	set backendfs .tcl/tfast/http/backend/$backend.tcl
-	uplevel #0 source $backendfs
-	
-	${log}::info "workers=$workers, pool size=$pool_size"
-	${log}::info "http server started on http://localhost:$port"
-
-	::trails::database::pool::init $pool_size
-
-	tfast serve \
-	    -port $port \
-	    -host $hostname \
-	    -workers $workers \
-	    -backend $backend       
+    set ws [config getdef web websocket {}]
+    if {[dict getdef $ws path ""] ne "" && [dict getdef $ws handler ""] ne ""} {
+      ::tfast::tfast websocket [dict get $ws path] [dict get $ws handler]
+      lappend routes [dict create methods websocket path [dict get $ws path] action [dict get $ws handler] controller {}]
     }
+    return $routes
+  }
 
-
-    proc run {} {		
-	configure_public
-	register_filters
-	configure_routes
-	http_serve
+  # A middleware of tfast (see ::tfast::middleware): "name ?arg ...?" for
+  # every path, or {path P use "name ?arg ...?"}
+  proc register_middleware {mw} {
+    set path *
+    if {[llength $mw] % 2 == 0 && [dict exists $mw use]} {
+      set path [dict getdef $mw path *]
+      set mw [dict get $mw use]
     }
+    set name [lindex $mw 0]
+    set cmd ::tfast::middleware::$name
+    if {[info commands $cmd] eq ""} {
+      return -code error -errorcode {TRAILS CONFIG} "unknown middleware $name"
+    }
+    ::tfast::tfast use $path [$cmd {*}[lrange $mw 1 end]]
+  }
 
-    proc test {argc argv} {
-	
-	set params $argv
+  # Routes of web.routes: {path P methods get,post handler H}, where the
+  # handler is Controller.action (an action of ::controllers::<Controller>Controller)
+  # or the name of a proc that takes the request
+  proc register_config_routes {} {
+    set result {}
+    foreach r [config getdef web routes {}] {
+      set path [dict getdef $r path ""]
+      set handler [dict getdef $r handler ""]
+      if {$path eq "" || $handler eq ""} {
+        return -code error -errorcode {TRAILS CONFIG} "web.routes: path and handler are required: $r"
+      }
+      set methods [split [dict getdef $r methods get] ,]
+      if {[regexp {^(\w+)\.(\w+)$} $handler -> ctrl action]} {
+        set cls ::controllers::[string toupper [string index $ctrl 0]][string range $ctrl 1 end]Controller
+        if {![info object isa class $cls]} {
+          return -code error -errorcode {TRAILS CONFIG} "web.routes: controller $cls not found"
+        }
+        set obj [::trails::controllers::instance $cls]
+        set code [list req "::trails::controllers::dispatch [list $obj $action] \$req"]
+      } else {
+        set code $handler
+        set cls {}
+      }
+      foreach m $methods {
+        ::tfast::tfast [string trim $m] $path $code
+      }
+      lappend result [dict create methods $methods path $path action $handler controller $cls]
+    }
+    return $result
+  }
 
-	if {$argc > 0 && [lindex $argv 0] == "--help"} {
-            puts "::> Test usage:"
-            puts "::> configure -file patternList"
-            puts "::> configure -notfile patternList"
-            puts "::> configure -match patternList"
-            puts "::> configure -skip patternList"
-            puts "::> matchFiles patternList = shortcut for configure -file"
-            puts "::> skipFiles patternList = shortcut for configure -notfile"
-            puts "::> match patternList = shortcut for configure -match"
-            puts "::> skip patternList = shortcut for configure -skip"
-            puts "::> See more at https://wiki.tcl-lang.org/page/tcltest"
-            return
-	}
-	
-	set testdir $::env(TRAILS_HOME)/tests
+  proc print_routes {routes} {
+    puts "::> routes"
+    foreach r $routes {
+      set methods [string toupper [join [dict get $r methods] ,]]
+      if {$methods eq "ANY"} { set methods * }
+      set target [dict get $r action]
+      if {[dict get $r controller] ne ""} {
+        set target "[namespace tail [dict get $r controller]].$target"
+      }
+      puts [format "::>   %-14s %-28s %s" $methods [dict get $r path] $target]
+    }
+  }
 
-	set cmd [list sh -c "tclsh $testdir/all.tcl -testdir $testdir $params | tee /dev/tty"]
-	exec {*}$cmd
-    }	
+  # Serve until stopped
+  proc serve {} {
+    if {![worker?]} {
+      ::trails::dev::watch_parent
+    }
+    ::tfast::tfast serve \
+      -host [config getdef web server hostname localhost] \
+      -port [config getdef web server port 3000] \
+      -workers [config getdef web server workers 1] \
+      -app [file normalize $::argv0] \
+      -log [config getdef web server log ""]
+  }
 }
 
-proc get_all_files_to_watch {path {files ""}} {
+proc ::trails::show_usage {} {
+  puts {
+Usage: ./app.tcl <command> [-config FILE]
 
-    foreach f [exec {*}[list ls $path]] {	
-	set fpath $path/$f	
-	if {[file isdirectory $fpath]} {
-	    set files [get_all_files_to_watch $fpath $files]
-	} else {
-	    #puts "::> add file watch $fpath"
-	    lappend files $fpath
-	}
+  dev ?-no-reload?        run the server in dev mode, restarting it when a file changes
+  prod                    run the server in prod mode
+  serve ?dev|test|prod?   run the server
+  migrate ?dev|test|prod? apply the migrations of app/migrations
+  routes ?dev|test|prod?  print the routes
+  test ?-file GLOB? ?tcltest options?   run the tests (environment test)
+  generate <scaffold|domain|migration|service|controller|views> <Name> ?field:type ...? ?-force?
+                          generate code. Types: string text int double bool date datetime
+  help
+}
+}
+
+proc ::trails::run_app {} {
+  set argv $::argv
+  set config_file ""
+  if {[set i [lsearch -exact $argv -config]] >= 0} {
+    set config_file [lindex $argv $i+1]
+    set argv [lreplace $argv $i $i+1]
+  }
+  set cmd [lindex $argv 0]
+  set rest [lrange $argv 1 end]
+  set env [lindex $rest 0]
+
+  switch -- $cmd {
+    dev {
+      if {"-no-reload" in $rest || [::trails::app::worker?]} {
+        ::trails::configs::setenv dev
+        ::trails::app::boot -config $config_file
+        ::trails::app::serve
+      } else {
+        set command [list [info nameofexecutable] [file normalize $::argv0] serve dev]
+        if {$config_file ne ""} { lappend command -config $config_file }
+        ::trails::dev::supervise $command
+      }
     }
-
-    return $files
-}
-
-proc app_restart {} {
-    set cmd [list $::argv0 {*}$::argv &]
-    exec {*}$cmd
-
-    set cmd [list kill [pid]]	
-    exec {*}$cmd
-}
-
-proc watcher_start {} {	
-    set curr_path [file dirname [file normalize [info script]]]
-    set files [get_all_files_to_watch $curr_path]
-    set files [get_all_files_to_watch $curr_path/.tcl $files]
-
-    puts "::> watching changes into $curr_path"
-
-    foreach f $files {
-	watch::FSChange $f 1000 {
-	    puts "::> file %O changed!"
-	    app_restart
-	}
+    prod {
+      ::trails::configs::setenv prod
+      ::trails::app::boot -config $config_file
+      ::trails::app::serve
     }
-}
-
-
-proc trails::show_usage {} {
-    puts "::"
-    puts ":: Usage:"
-    puts "::"
-    puts ":: migrate:  migrate database"
-    puts ":: dev:      run app prod mode"
-    puts ":: prod:     run app dev mode"
-    puts ":: test:     run app tests"
-    puts ":: generate <domain|service|controller|views|all> <domain name>: generate code by templates"
-    puts "::"
-}
-
-proc trails::run_app {} {
-    global argc
-    global argv
-    set opt ""
-
-    config init
-
-    if {$argc > 0} {
-	set opt [lindex $argv 0]
+    serve {
+      if {$env ne ""} { ::trails::configs::setenv $env }
+      ::trails::app::boot -config $config_file
+      ::trails::app::serve
     }
-
-    switch $opt {
-	migrate {
-	    ::trails::database::migrations::run
-	}
-	prod {
-	    set ::env(ENV) prod
-	    ::trails::app::run	
-	}
-	dev {
-	    set ::env(ENV) dev
-	    watcher_start
-	    ::trails::app::run
-	}
-	test {
-	    set ::env(ENV) test
-	    ::trails::app::test	[expr {$argc - 1}] [lrange $argv 1 end]
-	}
-	generate {
-	    foreach {_ opt domain} $argv {
-
-		if {$opt == ""} {
-		    puts "::> invalid option"
-		    exit 1
-		}
-		
-		if {$domain == ""} {
-		    puts "::> domain name is required"
-		    exit 1
-		}
-
-		switch $opt {
-		    domain {
-			generate-domain $domain
-		    }
-		    service {
-			generate-service $domain
-		    }
-		    controller {
-			generate-controller $domain
-		    }
-		    views {
-			generate-views $domain
-		    }
-		    all {
-			generate-all $domain
-		    }
-		    default {
-			puts "::> invalid option"
-		    }
-		}
-		
-	    }
-	}
-	help {
-	    show_usage
-	}
-	default {
-	   show_usage
-	}
+    migrate {
+      if {$env ne ""} { ::trails::configs::setenv $env }
+      config init $config_file
+      if {![::trails::database::init]} {
+        puts "::> no datasource for [config getenv]"
+        exit 1
+      }
+      set applied [::trails::database::migrate]
+      puts "::> [config getenv]: [expr {[llength $applied] ? "applied [join $applied {, }]" : "nothing to apply"}]"
     }
+    routes {
+      if {$env ne ""} { ::trails::configs::setenv $env }
+      ::trails::app::boot -config $config_file -migrate 0
+    }
+    test {
+      ::trails::configs::setenv test
+      if {![file exists ./tests/all.tcl]} {
+        puts "::> no tests/all.tcl"
+        exit 1
+      }
+      set rc [catch {exec [info nameofexecutable] ./tests/all.tcl {*}$rest >@stdout 2>@stderr}]
+      exit $rc
+    }
+    generate {
+      if {[catch {config init $config_file}]} {
+        # without a configuration, the defaults
+      }
+      ::trails::template::generator::generate {*}$rest
+    }
+    default {
+      ::trails::show_usage
+      if {$cmd ni {help ""}} {
+        exit 1
+      }
+    }
+  }
 }
+
+package provide trails $::trails::version

@@ -4,26 +4,20 @@ namespace import ::trails::controllers::Controller
 
 namespace eval ::controllers {
 
-    oo::class create __DOMAIN_NAME__Controller {
-	Controller {
-	    scaffold true
-	}
-
-	constructor {} {
-	    
-	}
-
-	# enter filter
-	# method enter {req} {}
-
-	# leave filter
-	# method leave {req resp} {}
-
-	# simple action
-	# method stuff {} {
-	#  render -text "hello, world"
-	#}
+  oo::class create __NAME__Controller {
+    Controller {
+      scaffold true
     }
 
-    namespace export __DOMAIN_NAME__Controller
+    # Actions: public methods that take the request, at /__VAR__/<action>
+    # method hello {req} {
+    #   my render -text "hello, [my param $req name]"
+    # }
+
+    # Filters of every action
+    # method enter {req} { return $req }
+    # method leave {req resp} { return $resp }
+  }
+
+  namespace export __NAME__Controller
 }

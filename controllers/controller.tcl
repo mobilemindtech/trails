@@ -1,561 +1,637 @@
-#!/bin/tclsh
-
+package require TclOO
 package require logger
+package require tools
 
-
-namespace import ::tfast::http::Response
-namespace import ::tfast::http::Request
-namespace import ::tools::Props
-namespace import ::tools::lists::*
-
+# Controllers.
+#
+# namespace eval ::controllers {
+#   oo::class create PersonController {
+#     Controller {
+#       scaffold true                       ;# default actions (see below)
+#       domain ::domain::Person             ;# default: the service's, else ::domain::<Name>
+#       route-path /people                  ;# default: /person
+#       route-prefix /admin                 ;# default: none
+#       allowed-methods {hello get,post}    ;# action methods (default: any)
+#       filters {* {auth enter *} save {audit leave post}}
+#     }
+#     method hello {req} { my render -text "hello, [req param $req name]" }
+#   }
+# }
+#
+# Every public method (lower case first letter) that takes a request is an
+# action, at /<path>/<action> and /<path>/<action>/:id. The methods enter
+# (req), leave (req resp) and recover (req err) are filters of every action.
+#
+# Scaffold routes (an action of the same name replaces the default one):
+#   GET    /person            index    list
+#   GET    /person/create     create   form of a new one
+#   POST   /person            save     save a new one
+#   GET    /person/:id        show
+#   GET    /person/:id/edit   edit     form
+#   PUT    /person/:id        update   (also PATCH; a form: POST with _method=PUT)
+#   DELETE /person/:id        delete   (a form: POST with _method=DELETE)
+#
+# The controller IndexController answers at /.
 namespace eval ::trails::controllers {
 
+  variable CtrlConfigs {}
+  variable log [logger::init ::trails::controllers]
+
+  # the default actions of a scaffold: methods and path below the controller
+  variable ScaffoldRoutes {
+    index  {get    {}}
+    create {get    /create}
+    save   {post   {}}
+    show   {get    /:id}
+    edit   {get    /:id/edit}
+    update {put,patch /:id}
+    delete {delete /:id}
+  }
+
+  # methods of controllers that are not actions
+  variable Reserved {enter leave recover destroy}
+
+  namespace export Controller AppController
+
+  # Declare a controller, in the body of its class
+  proc Controller {args} {
     variable CtrlConfigs
+    if {[llength $args] == 1} {
+      set args [lindex $args 0]
+    }
+    if {[llength $args] % 2} {
+      return -code error -errorcode {TRAILS CONTROLLER} "Controller: options must be names and values"
+    }
+    uplevel 1 {superclass ::trails::controllers::AppController}
+    set cfg {}
+    foreach {k v} $args {
+      dict set cfg [string trimleft $k -] $v
+    }
+    dict set CtrlConfigs [uplevel 1 self] $cfg
+  }
 
-    set CtrlConfigs {}
+  proc config_of {cls} {
+    variable CtrlConfigs
+    set cfg {}
+    # the configs of the superclasses, then the class's
+    foreach c [lreverse [concat [list $cls] [all_superclasses $cls]]] {
+      if {[dict exists $CtrlConfigs $c]} {
+        set cfg [dict merge $cfg [dict get $CtrlConfigs $c]]
+      }
+    }
+    return $cfg
+  }
 
-    #rename unknown __unknown__
-    
-    catch {
-	oo::class create AppController {			
-	    superclass Props
-	    # controller logger
-	    variable Log 
-	    # controller in debug mode, default is false
-	    variable DebugMode
+  proc all_superclasses {cls} {
+    set result {}
+    foreach s [info class superclasses $cls] {
+      if {$s in {::oo::object ::trails::controllers::AppController ::tools::props::Props}} {
+        continue
+      }
+      lappend result $s {*}[all_superclasses $s]
+    }
+    return $result
+  }
 
-	    # if is scaffold controller, default is false. actions: create/:id|index/:id|save/:id|show/:id|edit/:id|update/:id|delete/:id
-	    variable Scaffold 
-	    # route path, default is controller name
-	    variable RoutePath 
-	    # route prefix, default is empty. eg.: 
-	    #/api/v2
-	    #
-	    variable RoutePrefix 
-	    # allowed methods. eg.: 
-	    # {<action> <methods>}
-	    # {	remove delete 
-	    #	index get,post
-	    #	save post 
-	    #	update put}
-	    #
-	    variable AllowedMethods 
-	    # filters to apply by action. filters are controller methods. eg: 
-	    # { <action> {<method or proc> <filter type: enter|leave|recover> <methods: get|post|delete|put|*>} }
-	    #{	index {JsonFilter leave *} 
-	    #	save {ValidationFilter enter post}
-	    #	remove {ValidationExists enter post,get}
-	    #   * {Other enter *}}
-	    #
-	    variable Filters
-	}
+  # Every controller class: the subclasses of AppController, at any depth,
+  # without those declared abstract
+  proc controller_classes {} {
+    set result {}
+    set queue [info class subclasses ::trails::controllers::AppController]
+    while {[llength $queue]} {
+      set queue [lassign $queue cls]
+      if {$cls in $result} { continue }
+      lappend queue {*}[info class subclasses $cls]
+      if {![string is true -strict [dict getdef [config_of $cls] abstract false]]} {
+        lappend result $cls
+      }
+    }
+    lsort $result
+  }
+
+  # The instance of a controller class, created once per interpreter
+  proc instance {cls} {
+    set name ::trails::controllers::instances::[namespace tail $cls]
+    if {![info object isa object $name]} {
+      namespace eval ::trails::controllers::instances {}
+      $cls create $name
+      [info object namespace $name]::my Trails_init
+    }
+    return $name
+  }
+
+  # Called by the route of an action
+  proc dispatch {obj action req} {
+    [info object namespace $obj]::my Trails_dispatch $action $req
+  }
+
+  # The routes of a controller instance: a list of dicts {methods path action}
+  proc routes {obj} {
+    [info object namespace $obj]::my Trails_routes
+  }
+
+  # Register the routes of every controller in tfast. Returns them
+  proc register_all {} {
+    set all {}
+    foreach cls [controller_classes] {
+      set obj [instance $cls]
+      foreach r [routes $obj] {
+        set handler [list req "::trails::controllers::dispatch [list $obj [dict get $r action]] \$req"]
+        foreach m [dict get $r methods] {
+          ::tfast::tfast $m [dict get $r path] $handler
+        }
+        lappend all [dict merge $r [dict create controller $cls]]
+      }
+    }
+    return $all
+  }
+
+  # The response of the value an action returned
+  proc to_response {result} {
+    if {[::tfast::http::is_response $result]} {
+      return $result
+    }
+    if {![catch {::tfast::http::parse_response $result} resp]} {
+      return $resp
+    }
+    ::tfast::render -text $result
+  }
+
+  catch {
+    oo::class create AppController {
+      superclass ::tools::props::Props
+    }
+  }
+
+  oo::define AppController {
+    # Cfg: the options of Controller. Name: Person. Folder: person (views).
+    # Base: the path of the routes. Service: the service or "".
+    # Action, Request: of the request being answered
+    variable Cfg Name Folder Base Service Action Request TrailsReady
+
+    constructor {args} {
+      next -permits-new
     }
 
-    oo::define AppController {
-	
-	constructor {args} {
-	    next -permits-new
-	    my Merge_controller_configs {*}$args
-	}		
-
-	method Get_controller_configs {} {
-	    set cls [info object class [self]]
-	    dict get $::trails::controllers::CtrlConfigs $cls
-	}
-
-	method Merge_controller_configs {args} {
-	    set cls [info object class [self]]
-	    set configs [dict get $::trails::controllers::CtrlConfigs $cls]
-
-	    foreach {k v} $args {
-		dict set $configs $k $v
-	    }
-
-	    dict set ::trails::controllers::CtrlConfigs $cls $configs
-	}
-
-	method controller_configure {} {
-	    my variable Log Scaffold RoutePrefix AllowedMethods RoutePath Filters DebugMode
-	    set Log [logger::init AppController]			
-	    set Scaffold false
-	    set RoutePrefix {}
-	    set AllowedMethods {}
-	    set RoutePath {}
-	    set DebugMode false
-	    set Filters {}
-
-	    try {
-		set service_name [my Get_service_name]
-		set service_var_name [my Get_service_var_name]
-
-		if {[info object isa object ::services::$service_name]} {
-		    oo::define [self class] variable $service_var_name
-		    set $service_var_name [::services::$service_name new]
-		}
-
-	    } on error err {
-		puts "::> error in inject service on controller: $err"
-	    }
-
-	    set params [my Get_controller_configs]
-	    foreach {k v} {*}$params {
-		switch -regexp -- $k {
-		    -scaffold|scaffold {
-			set Scaffold $v
-		    }
-		    -route-prefix|route-prefix {
-			set RoutePrefix $v
-		    }
-		    -allowed-methods|allowed-methods {
-			set AllowedMethods $v
-		    }
-		    -filters|filters {
-			set Filters $v
-		    }
-		    -route-path|route-path {
-			set RoutePath $v
-		    }
-		    -debug-mode|debug-mode {
-			set RoutePath $v
-		    }
-		}				
-	    }
-	}
-
-	# list controller actions
-	method Get_actions {} {
-	    #info object methods [self] -all
-
-	    # Obtém a classe do objeto chamador
-	    set childClass [info object class [self]]
-
-	    # Obtém todos os métodos da classe
-	    info class methods $childClass
-
-	}
-
-	# list default scaffold actions
-	method Get_scaffold_action_name {action} {
-	    return "[string toupper [string index $action 0]][string range $action 1 end]"
-	}
-
-	method Get_controller_name {} {
-	    set controller [info object class [self]]
-	    return [string range [lindex [split $controller ::] end] 0 end-[string length Controller]]
-	}
-
-	method Get_controller_path {} {
-	    set controller [my Get_controller_name]
-	    return [string tolower [string index $controller 0]][string range $controller 1 end]
-	}
-	
-	method Get_template_file {action} {
-	    set controller [info object class [self]]
-	    set folder  [my Get_controller_path]
-	    set viewsdir [config get web template views]
-
-	    # search on templates path
-	    if {[file exists $viewsdir/$folder/$action.html]} {
-		return $viewsdir/$folder/$action.html
-	    }
-
-	    # index template can be on views/index.html
-	    if {$folder == "index" && $action == "index"} {
-		if {[file exists $viewsdir/index.html]} {
-		    return $viewsdir/index.html
-		}
-	    }
-
-	    # use default template
-	    if {[file exists ./.tcl/trails/templates/$action.html]} {
-		return ./.tcl/trails/templates/$action.html
-	    }
-	    
-	    return ""
-	}
-
-	method Get_service_name {} {
-	    set controller_name [my Get_controller_name]			
-	    return "${controller_name}Service"
-	}
-
-	method Get_service_var_name {} {
-	    set controller_name [my Get_service_name]
-	    return "[string tolower [string index $controller_name 0]][string range $controller_name 1 end]"
-	}
-
-	method get_routes {} {
-	    my variable RoutePrefix RoutePath Scaffold AllowedMethods Log DebugMode
-	    set reserved_actions [list dispatch_action get_routes destroy render enter leave recover define]
-	    set prefix $RoutePrefix
-	    set actions [my Get_actions]
-	    set routes {}
-	    set controller [info object class [self]]
-
-	    if {$RoutePath == ""} {
-		set controller_name [my Get_controller_path]
-		#set controller_name [string tolower $controller_name]
-
-		if {$controller_name == "index"} {
-		    set controller_name {}
-		} else {
-		    set controller_name /$controller_name
-		}
-
-	    } else {
-		set controller_name $RoutePath
-	    }
-
-	    if {$prefix != ""} {
-		set controller_name $prefix$controller_name
-	    }
-
-
-	    set scaffold_actions [list index save show edit update delete]
-
-	    if {$Scaffold} {
-		# override default actions if need
-		foreach action $scaffold_actions {
-		    if {[lsearch -exact $actions $action] == -1} {
-
-			set route_action /$action
-
-			if {$action == "index"} {
-			    set route_action /
-			}
-
-			set idx [lsearch -exact $AllowedMethods $action]
-			set methods {}
-			if {$idx > -1} {
-			    set methods [lindex $AllowedMethods [incr $idx]]
-			}
-
-			set path $controller_name$route_action						
-			set method [my Get_scaffold_action_name $action]
-
-			if {$DebugMode} {
-			    ${Log}::debug "::> add route $path => $controller $method, $methods"
-			}
-
-			lappend routes [dict create path $path \
-					    methods $methods \
-					    controller $controller \
-					    action $action]
-			
-			if {"$controller_name$route_action" == "/"} {
-			    set path /:id
-			} else {
-			    set path $controller_name$route_action/:id
-			}
-			
-			if {$DebugMode} {
-			    ${Log}::debug "::> add route $path => $controller $method, $methods"
-			}
-			
-			lappend routes [dict create path $path \
-					    methods $methods \
-					    controller $controller \
-					    action $action]
-		    }
-		}
-	    }
-
-	    # get controllers actions
-	    foreach action $actions {
-
-		set route_action /$action
-
-		if {$action == "index"} {
-		    set route_action /
-		}
-
-		if {[lsearch -exact $reserved_actions $action] > -1} {
-		    continue
-		}
-
-		set idx [lsearch -exact $AllowedMethods $action]
-		set methods {}
-		if {$idx > -1} {
-		    set methods [lindex $AllowedMethods [incr $idx]]
-		}
-
-		set path $controller_name$route_action
-		set method $action
-
-		if {$DebugMode} {
-		    ${Log}::debug "::> add route $path => $controller $method, $methods"
-		}
-		
-		lappend routes [dict create path $path \
-				    methods $methods \
-				    controller $controller \
-				    action $method]
-		
-		if {"$controller_name$route_action" == "/"} {
-		    set path /:id
-		} else {
-		    set path $controller_name$route_action/:id
-		}
-
-		if {$DebugMode} {
-		    ${Log}::debug "::> add route $path => $controller $method, $methods"
-		}
-		
-		lappend routes [dict create path $path \
-				    methods $methods \
-				    controller $controller \
-				    action $method]
-		
-
-	    }
-
-	    return $routes
-	}
-
-	method Check_allowed_methods {action request} {
-	    my variable AllowedMethods
-	    set idx [lsearch $AllowedMethods $action]
-
-	    if {$idx > -1} {
-		set methods [lindex $AllowedMethods [incr idx]]
-		set methods [split $methods ,]
-		set method [$request prop method]
-		if {[lsearch -exact $methods $method] == -1} {
-		    return [Response new -status 405 -body {method not allowed}]
-		}
-	    }
-	    return {}
-	}		
-
-	method dispatch_action {action request} {
-
-	    my variable Scaffold
-	    set actions [my Get_actions]
-	    set response {}		
-	    set action_exec {}
-	    set method [$request prop method]
-
-	    switch -regexp -- $action {
-		index|save|show|edit|update|delete {
-		    set not_allowed_resp [my Check_allowed_methods $action $request]
-
-		    if {$not_allowed_resp != ""} {
-			return $not_allowed_resp
-		    }
-
-		    if {[lsearch -exact $actions $action] > -1} {
-			set action_exec $action
-		    } else {
-			if {$Scaffold} {
-			    set action_exec [my Get_scaffold_action_name $action]
-			}
-		    }
-		}
-		default {
-		    if {[lsearch -exact $actions $action] > -1} {
-
-			set not_allowed_resp [my Check_allowed_methods $action $request]
-
-			if {$not_allowed_resp != ""} {
-			    return $not_allowed_resp
-			}
-
-			set action_exec $action
-		    }
-		}
-	    }
-
-	    if {$action_exec != ""} {
-		set fts [my Get_filters $action $method]					
-		set fenter [dict get $fts enter]
-		set fleave [dict get $fts leave]
-		set frecover [dict get $fts recover]
-		
-		if {[llength $fenter] > 0} {
-		    foreach enter_name $fenter { 
-			set result [my $enter_name $request]
-			if {[::tfast::http::is_response $result]} {
-			    return $result
-			} elseif {[::tfast::http::is_request $result]} {
-			    set request $result
-			} else {
-			    return -code error {wrong filter result}
-			}
-		    }
-		}
-
-		try {
-		    set response [my $action_exec $request]
-		    $response props \
-			controller [my Get_controller_path] \
-			action $action
-		} on error err {
-		    if {[llength $frecover] > 0} {
-			foreach recover_name $frecover {
-			    set result [my $recover_name $request $err]
-			    if {[::tfast::http::is_response $response]} {
-				return $result
-			    }						
-			}
-		    }
-
-		    return -code error $err					
-		}
-
-		if {[llength $fleave] > 0} {
-		    foreach leave_name $fleave {
-			set response [my $leave_name $request $response]
-			if {![::tfast::http::is_response $response]} {
-			    return -code error {wrong filter result}						
-			}
-		    }
-		}
-	    }
-
-	    if {$response == ""} {
-		set response [Response new -status 404 -body {not found}]
-	    } 
-
-	    return $response	
-	}
-
-	method Get_filters {action method} {
-	    my variable Filters
-
-	    set filters_to_apply {}
-	    set keys [dict keys $Filters]
-
-	    foreach key $keys {
-		if {$key == "*" || $key == $action} {
-		    lappend filters_to_apply [dict get $Filters $key]
-		}
-	    }
-
-	    set filter_enter {}
-	    set filter_leave {}
-	    set filter_recover {}
-
-	    if {[llength $filters_to_apply] > 0} {
-
-		foreach filter $filters_to_apply {
-		    
-		    foreach {filter_name filter_type filter_methods} $filter {}
-
-		    set any [expr {$filter_methods == "*"}]
-		    set method_enabled false
-		    if {$any} {
-			set method_enabled true
-		    } else {
-			set filter_methods [split $filter_methods ,]
-			set method_enabled [expr {[lsearch -exact $filter_methods $method] > -1}]
-		    }
-
-		    if {$method_enabled} {
-			switch $filter_type {
-			    enter {
-				lappend filter_enter $filter_name
-			    }
-			    leave {
-				lappend filter_leave $filter_name
-			    }
-			    recover {
-				lappend filter_recover $filter_name
-			    }
-			    default { return -code error "invalid filter type: $filter_type" }
-			}
-		    }
-		}
-	    } 
-
-	    set methods [my Get_actions]
-
-	    # apply default filter only custom filter not is defined
-	    
-	    if {[llength $filter_enter] == 0} {	
-		if {[lsearch -exact $methods enter] > -1} {
-		    lappend filter_enter enter
-		}
-	    }
-
-	    if {[llength $filter_leave] == 0} {
-		if {[lsearch -exact $methods leave] > -1} {
-		    lappend filter_leave leave
-		}
-	    }
-
-	    if {[llength $filter_recover] == 0} {
-		if {[lsearch -exact $methods recover] > -1} {
-		    lappend filter_recover recover
-		}
-	    }
-
-	    dict create \
-		enter $filter_enter \
-		leave $filter_leave \
-		recover $filter_recover
-	}
-
-	method Render_default_action_tpl {action ctx} {
-	    set tplfile  [my Get_template_file $action]
-
-	    if {$tplfile != ""} {
-		Response new -status 200 -tpl-path $tplfile -ctx $ctx
-	    } else {
-		Response new -status 200 -text "template not found"
-	    }			
-	}
-
-	method Index {request} {
-
-	    set headers [$request prop headers]
-	    set accept text/html
-
-	    if {[dict exists $headers http-accept]} {
-		set accept [dict get headers http-accept]
-	    } 
-
-	    if {$accept == "applicaton/json"} {
-		# TODO render json
-		Response new -status 200 -json {message NotImplemented}
-	    } else {
-		# TODO 
-		set ctx {}
-		my Render_default_action_tpl index $ctx
-	    }
-	}
-
-	method Save {request} {
-	    Response new -status 200 -text save
-	}
-
-	method Show {request} {
-	    Response new -status 200 -text show
-	}
-
-	method Edit {request} {
-	    Response new -status 200 -text edit
-	}
-
-	method Update {request} {
-	    Response new -status 200 -text update
-	}
-
-	method Delete {request} {
-	    Response new -status 200 -text delete
-	}
-
-	method render {args} {
-	    Response new -content-type text/html {*}$args
-	}		
+    method Trails_init {} {
+      if {[info exists TrailsReady]} { return }
+      set TrailsReady 1
+
+      # a controller whose constructor does not call next
+      if {![info exists [info object namespace [self]]::MyProps]} {
+        my set_allowed_props -permits-new
+      }
+
+      set cls [info object class [self]]
+      set Cfg [::trails::controllers::config_of $cls]
+      set tail [namespace tail $cls]
+      set Name [expr {[string match *Controller $tail] ? [string range $tail 0 end-10] : $tail}]
+      set Folder [string tolower [string index $Name 0]][string range $Name 1 end]
+
+      if {[dict exists $Cfg route-path]} {
+        set Base [dict get $Cfg route-path]
+      } elseif {$Folder eq "index"} {
+        set Base ""
+      } else {
+        set Base /$Folder
+      }
+      set Base [dict getdef $Cfg route-prefix ""]$Base
+      set Base [string trimright $Base /]
+      if {$Base ne "" && ![string match /* $Base]} {
+        set Base /$Base
+      }
+
+      # the service <Name>Service, in the variable <name>Service
+      set Service ""
+      set scls ::services::${Name}Service
+      if {[dict exists $Cfg service]} {
+        set scls [dict get $Cfg service]
+      }
+      if {$scls ne "" && [info object isa class $scls]} {
+        set Service [$scls new]
+        set var [string tolower [string index $Name 0]][string range $Name 1 end]Service
+        oo::define $cls variable -append $var
+        set [my varname $var] $Service
+      }
     }
 
-    proc Controller {args} {
-	variable CtrlConfigs 
-	uplevel 1 {superclass ::trails::controllers::AppController}		
-	set cls [lindex [info level -1] 1]
-	dict set CtrlConfigs $cls $args
+    # ---- routes
+
+    # The public methods that are actions, with the number of arguments
+    method Trails_actions {} {
+      set cls [info object class [self]]
+      set base [info class methods ::trails::controllers::AppController -all]
+      set actions {}
+      foreach m [info class methods $cls -all] {
+        if {$m in $base || $m in $::trails::controllers::Reserved} { continue }
+        set def [lindex [info class call $cls $m] 0]
+        set definer [lindex $def 2]
+        if {[lindex $def 3] ne "method" || [catch {info class definition $definer $m} d]} {
+          continue
+        }
+        dict set actions $m [llength [lindex $d 0]]
+      }
+      return $actions
     }
 
-    namespace export Controller AppController
+    method Trails_routes {} {
+      set actions [my Trails_actions]
+      set scaffold [string is true -strict [dict getdef $Cfg scaffold false]]
+      set allowed [dict getdef $Cfg allowed-methods {}]
+      set routes {}
+      set root [expr {$Base eq "" ? "/" : $Base}]
+
+      dict for {action spec} $::trails::controllers::ScaffoldRoutes {
+        if {!$scaffold && ![dict exists $actions $action]} { continue }
+        lassign $spec methods sub
+        if {[dict exists $allowed $action]} {
+          set methods [dict get $allowed $action]
+        }
+        lappend routes [dict create action $action \
+                          methods [split $methods ,] \
+                          path [expr {$sub eq "" ? $root : "$Base$sub"}]]
+      }
+
+      dict for {action nargs} $actions {
+        if {[dict exists $::trails::controllers::ScaffoldRoutes $action]} { continue }
+        set methods [split [dict getdef $allowed $action any] ,]
+        lappend routes [dict create action $action methods $methods path $Base/$action]
+        lappend routes [dict create action $action methods $methods path $Base/$action/:id]
+      }
+      return $routes
+    }
+
+    # ---- dispatch
+
+    method Trails_dispatch {action req} {
+      set Action $action
+      set Request $req
+      set method [string tolower [dict get $req method]]
+      lassign [my Trails_filters $action $method] enter leave recover
+
+      foreach f $enter {
+        set result [my $f $req]
+        if {[::tfast::http::is_response $result]} {
+          return $result
+        }
+        if {![::tfast::http::is_request $result]} {
+          return -code error -errorcode {TRAILS FILTER} "enter filter $f must return the request or a response"
+        }
+        set req $result
+        set Request $req
+      }
+
+      try {
+        set actions [my Trails_actions]
+        if {[dict exists $actions $action]} {
+          if {[dict get $actions $action] == 0} {
+            set result [my $action]
+          } else {
+            set result [my $action $req]
+          }
+        } else {
+          set result [my Scaffold_$action $req]
+        }
+        set response [::trails::controllers::to_response $result]
+      } on error {err opts} {
+        if {![llength $recover]} {
+          return -options $opts $err
+        }
+        set response ""
+        foreach f $recover {
+          set response [my $f $req $err]
+        }
+        if {![::tfast::http::is_response $response]} {
+          return -options $opts $err
+        }
+      }
+
+      foreach f $leave {
+        set response [my $f $req $response]
+        if {![::tfast::http::is_response $response]} {
+          return -code error -errorcode {TRAILS FILTER} "leave filter $f must return a response"
+        }
+      }
+      return $response
+    }
+
+    # The filters of an action: {enter leave recover}, lists of methods.
+    # Config filters: {action-or-* {method type methods} ...}, where the
+    # value can also be a list of {method type methods}
+    method Trails_filters {action method} {
+      set enter {}
+      set leave {}
+      set recover {}
+      dict for {key specs} [dict getdef $Cfg filters {}] {
+        if {$key ne "*" && $key ne $action} { continue }
+        if {[llength [lindex $specs 0]] == 1} {
+          set specs [list $specs]
+        }
+        foreach spec $specs {
+          lassign $spec name type methods
+          if {$methods eq ""} { set methods * }
+          set methods [string tolower $methods]
+          if {$methods ne "*" && $method ni [split $methods ,]} { continue }
+          switch -- $type {
+            enter { lappend enter $name }
+            leave { lappend leave $name }
+            recover { lappend recover $name }
+            default {
+              return -code error -errorcode {TRAILS FILTER} "invalid filter type $type: use enter, leave or recover"
+            }
+          }
+        }
+      }
+      set ms [info object methods [self] -all -private]
+      foreach type {enter leave recover} {
+        if {![llength [set $type]] && $type in $ms} {
+          lappend $type $type
+        }
+      }
+      list $enter $leave $recover
+    }
+
+    # ---- helpers for actions
+
+    # Make the response.
+    #   -view NAME       a template: in the folder of the controller
+    #                    (views/person/NAME.html), or /NAME from the root
+    #   -model DICT      the data of the template (also -ctx)
+    #   -tpl-text TEXT   a template in a string
+    #   -json-entity E, -json-entities LIST   models as JSON
+    #   -json-data VALUE ?-tpl TEMPLATE? ?-list 1?  a dict (or a list) as JSON, with sjson
+    # Without a body option, the template of the action. Other options are
+    # those of tfast's render: -text -html -json -status -headers...
+    method render {args} {
+      if {[llength $args] % 2} {
+        return -code error -errorcode {TRAILS RENDER} "render: an option without a value"
+      }
+      set opts {}
+      set ctx {}
+      set view ""
+      set tpltext ""
+      set has_tpltext 0
+      set has_body 0
+      set jsondata ""
+      set has_jsondata 0
+      set tpl ""
+      set islist 0
+      foreach {k v} $args {
+        switch -- $k {
+          -view { set view $v }
+          -model - -ctx { set ctx $v }
+          -tpl-text { set tpltext $v; set has_tpltext 1 }
+          -json-entity { lappend opts -json [::trails::domain::to_json $v]; set has_body 1 }
+          -json-entities { lappend opts -json [::trails::domain::list_to_json $v]; set has_body 1 }
+          -json-data { set jsondata $v; set has_jsondata 1 }
+          -tpl { set tpl $v }
+          -list { set islist [string is true -strict $v] }
+          -text - -html - -json - -binary - -file - -stream - -body {
+            lappend opts $k $v
+            set has_body 1
+          }
+          default { lappend opts $k $v }
+        }
+      }
+      if {$has_jsondata} {
+        set cmd [expr {$islist ? "list" : "dict"}]
+        set enc [list ::sjson::encode $cmd $jsondata -indent false]
+        if {$tpl ne ""} { lappend enc -tpl $tpl }
+        lappend opts -json [{*}$enc]
+      } elseif {$has_tpltext} {
+        lappend opts -html [::trails::views::render_text $tpltext [my Trails_ctx $ctx]]
+      } elseif {$view ne "" || !$has_body} {
+        if {$view eq ""} { set view $Action }
+        lappend opts -html [my view $view $ctx]
+      }
+      ::tfast::render {*}$opts
+    }
+
+    # The HTML of a template of the controller
+    method view {name {ctx {}}} {
+      set folder [expr {$Folder eq "index" && ![file isdirectory [::trails::views::root]/index] ? "" : $Folder}]
+      ::trails::views::render $name [my Trails_ctx $ctx] $folder
+    }
+
+    # what every template gets, besides the model
+    method Trails_ctx {ctx} {
+      dict merge [dict create \
+                    controller $Folder \
+                    action $Action \
+                    base [expr {$Base eq "" ? "/" : $Base}] \
+                    env [::trails::configs::getenv]] $ctx
+    }
+
+    method redirect {url {status 302}} {
+      ::tfast::redirect $url $status
+    }
+
+    # A JSON response from a dict or list, with sjson
+    method json {value {tpl ""} {status 200}} {
+      my render -json-data $value -tpl $tpl -status $status
+    }
+
+    method not_found {{message "Not Found"}} {
+      if {[my wants_json $Request]} {
+        return [my json [dict create error $message] {error str} 404]
+      }
+      ::tfast::render -status 404 -text $message
+    }
+
+    # Does the client want JSON? An Accept with JSON (and not HTML), or a
+    # JSON body
+    method wants_json {req} {
+      set accept [string tolower [::tfast::req header $req accept]]
+      if {[string match *json* $accept] && ![string match *html* $accept]} {
+        return 1
+      }
+      string match *json* [string tolower [dict get $req ctype]]
+    }
+
+    # The values sent: a JSON body, or the form, without _method
+    method input {req} {
+      if {[string match *json* [string tolower [dict get $req ctype]]]} {
+        set values [::tfast::req json $req]
+      } else {
+        set values [::tfast::req form $req]
+      }
+      dict unset values _method
+      return $values
+    }
+
+    # The parameter of the route, the form or the query
+    method param {req name {default ""}} {
+      ::tfast::req param $req $name $default
+    }
+
+    method service {} {
+      return $Service
+    }
+
+    # The model of the controller: the option domain, the service's, else
+    # ::domain::<Name>. "" when there is none
+    method domain {} {
+      if {[dict exists $Cfg domain]} {
+        set d [dict get $Cfg domain]
+        return [expr {[string match ::* $d] ? $d : "::domain::$d"}]
+      }
+      if {$Service ne "" && [::trails::services::domain_of [info object class $Service]] ne ""} {
+        return [$Service domain]
+      }
+      set d ::domain::$Name
+      if {[::trails::domain::is_model $d]} {
+        return $d
+      }
+      return ""
+    }
+
+    method action {} { return $Action }
+    method request {} { return $Request }
+    method base {} { return [expr {$Base eq "" ? "/" : $Base}] }
+
+    # ---- scaffold: default actions
+
+    # The service of the scaffold: the controller's, else a plain one for
+    # the domain
+    method Scaffold_service {} {
+      if {$Service ne ""} {
+        return $Service
+      }
+      set d [my domain]
+      if {$d eq ""} {
+        return -code error -errorcode {TRAILS SCAFFOLD} \
+          "[info object class [self]]: the scaffold needs a domain (option domain, or ::domain::$Name)"
+      }
+      set name ::trails::controllers::instances::${Name}ScaffoldService
+      if {![info object isa object $name]} {
+        oo::class create ${name}Class {
+          superclass ::trails::services::AppService
+        }
+        ${name}Class create $name
+        oo::objdefine $name method domain {} [list return $d]
+      }
+      return $name
+    }
+
+    # data of the templates of the scaffold
+    method Scaffold_ctx {args} {
+      set d [[my Scaffold_service] domain]
+      set key [::trails::domain::key $d]
+      set fields [lsearch -all -inline -not -exact [::trails::domain::fields $d] $key]
+      dict merge [dict create title $Name key $key fields $fields errors {} messages {}] $args
+    }
+
+    method Scaffold_id {req} {
+      ::tfast::req params $req id
+    }
+
+    method Scaffold_index {req} {
+      set svc [my Scaffold_service]
+      set key [::trails::domain::key [$svc domain]]
+      set items [$svc list -orderby $key]
+      try {
+        if {[my wants_json $req]} {
+          return [my render -json-entities $items]
+        }
+        my render -view index -model [my Scaffold_ctx items [::trails::domain::to_dicts $items]]
+      } finally {
+        foreach e $items { $e destroy }
+      }
+    }
+
+    method Scaffold_show {req} {
+      set item [[my Scaffold_service] get [my Scaffold_id $req]]
+      if {$item eq ""} {
+        return [my not_found]
+      }
+      try {
+        if {[my wants_json $req]} {
+          return [my render -json-entity $item]
+        }
+        my render -view show -model [my Scaffold_ctx item [::trails::domain::to_dict $item]]
+      } finally {
+        $item destroy
+      }
+    }
+
+    method Scaffold_create {req} {
+      my render -view create -model [my Scaffold_ctx item {}]
+    }
+
+    method Scaffold_edit {req} {
+      set item [[my Scaffold_service] get [my Scaffold_id $req]]
+      if {$item eq ""} {
+        return [my not_found]
+      }
+      try {
+        my render -view edit -model [my Scaffold_ctx item [::trails::domain::to_dict $item]]
+      } finally {
+        $item destroy
+      }
+    }
+
+    method Scaffold_save {req} {
+      set values [my input $req]
+      try {
+        set item [[my Scaffold_service] create $values]
+      } trap {TRAILS VALIDATION} {err opts} {
+        return [my Scaffold_invalid $req create $values [lindex [dict get $opts -errorcode] 2]]
+      } trap {TCLDB} {err} {
+        return [my Scaffold_invalid $req create $values [dict create _ $err]]
+      }
+      try {
+        set id [$item prop [::trails::domain::key [info object class $item]]]
+        if {[my wants_json $req]} {
+          set resp [my render -status 201 -json-entity $item]
+          return [::tfast::resp header $resp Location [my base]/$id]
+        }
+        my redirect [string trimright [my base] /]/$id 303
+      } finally {
+        $item destroy
+      }
+    }
+
+    method Scaffold_update {req} {
+      set id [my Scaffold_id $req]
+      set values [my input $req]
+      try {
+        set item [[my Scaffold_service] update $id $values]
+      } trap {TRAILS VALIDATION} {err opts} {
+        dict set values [::trails::domain::key [[my Scaffold_service] domain]] $id
+        return [my Scaffold_invalid $req edit $values [lindex [dict get $opts -errorcode] 2]]
+      } trap {TCLDB} {err} {
+        dict set values [::trails::domain::key [[my Scaffold_service] domain]] $id
+        return [my Scaffold_invalid $req edit $values [dict create _ $err]]
+      }
+      if {$item eq ""} {
+        return [my not_found]
+      }
+      try {
+        if {[my wants_json $req]} {
+          return [my render -json-entity $item]
+        }
+        my redirect [string trimright [my base] /]/$id 303
+      } finally {
+        $item destroy
+      }
+    }
+
+    method Scaffold_delete {req} {
+      if {![[my Scaffold_service] delete [my Scaffold_id $req]]} {
+        return [my not_found]
+      }
+      if {[my wants_json $req]} {
+        return [::tfast::render -status 204]
+      }
+      my redirect [my base] 303
+    }
+
+    # 422: the errors, as JSON or in the form again
+    method Scaffold_invalid {req view values errors} {
+      if {[my wants_json $req]} {
+        return [my json [dict create errors $errors] {errors {dict {}}} 422]
+      }
+      my render -status 422 -view $view -model [my Scaffold_ctx item $values errors $errors messages [dict values $errors]]
+    }
+  }
 }
-

@@ -1,0 +1,148 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+
+::trails::testing::boot
+namespace import ::trails::testing::request
+
+proc get {path args} { request GET $path {*}$args }
+proc st {resp} { dict get $resp status }
+proc body {resp} { string trim [dict get $resp body] }
+proc hdr {resp name} { ::trails::testing::header $resp $name }
+
+test routes_of_controllers {} -body {
+  set r {}
+  foreach x $::trails::app::routes {
+    lappend r "[join [dict get $x methods] ,] [dict get $x path] [dict get $x action]"
+  }
+  lmap want {
+    {get /configured Pages.hello} {get /note index} {get /note/create create} {post /note save}
+    {get /note/:id show} {get /note/:id/edit edit} {put,patch /note/:id update} {delete /note/:id delete}
+    {get /note/starred starred} {any /site/pages/hello hello} {any /site/pages/hello/:id hello}
+  } { expr {$want in $r} }
+} -result {1 1 1 1 1 1 1 1 1 1 1}
+
+test action_with_config_filter {the config filter replaces the method enter} -body {
+  body [get /site/pages/hello]
+} -result {hello 1}
+
+test filter_can_answer {} -body {
+  set r [get /site/pages/hello?deny=1 -accept application/json]
+  set page [get /site/pages/hello?deny=1]
+  list [st $r] [body $r] [st $page] [body $page]
+} -result {403 denied 403 {error 403 Forbidden}}
+
+test action_without_args {} -body {
+  body [get /site/pages/noargs]
+} -result {no args noargs}
+
+test action_returns_lists {} -body {
+  set a [get /site/pages/list1]
+  set b [get /site/pages/list2]
+  list [st $a] [body $a] [dict get $b ctype] [body $b]
+} -result {201 created application/json {{"a": 1}}}
+
+test action_returns_text {} -body {
+  body [get /site/pages/plain]
+} -result {just text}
+
+test render_default_view_escaped {the template of the action, with controller and action} -body {
+  set r [get /site/pages/page]
+  list [dict get $r ctype] [body $r]
+} -result {text/html {<html><title>fixture</title><body>page &lt;b&gt;ana&lt;/b&gt; pages.page</body></html>}}
+
+test render_view_from_root {} -body {
+  body [get /site/pages/other_view]
+} -result {shared 1}
+
+test render_tpl_text {} -body {
+  body [get /site/pages/tpl]
+} -result {T=7}
+
+test render_json_with_template {} -body {
+  body [get /site/pages/data]
+} -result {{"n":1,"s":"01"}}
+
+test action_error_is_500_page {} -body {
+  set r [get /site/pages/boom]
+  list [st $r] [body $r]
+} -result {500 {error 500 Internal Server Error}}
+
+test controller_recover_and_leave {} -body {
+  set a [get /broken/fail]
+  set b [get /broken/ok]
+  list [st $a] [body $a] [hdr $a X-Leave] [body $b] [hdr $b X-Leave]
+} -result {418 {recovered: broken} 1 ok 1}
+
+test not_found_page {} -body {
+  set r [get /nothing/here]
+  list [st $r] [body $r]
+} -result {404 {not found /nothing/here}}
+
+test not_found_json_untouched {} -body {
+  set r [get /nothing -accept application/json]
+  list [st $r] [dict get $r ctype]
+} -result {404 text/plain}
+
+test config_routes {} -body {
+  list [body [get /configured]] [body [request POST /plain]]
+} -result {{hello 1} {plain POST}}
+
+test allowed_methods_405 {} -body {
+  st [request POST /note/starred]
+} -result {405}
+
+test public_file {} -body {
+  set r [get /public/site.css]
+  list [st $r] [dict get $r kind]
+} -result {200 file}
+
+test input_form_without_method {} -body {
+  body [request POST /site/pages/saved -form {a 1 _method POST}]
+} -result {{"a":1}}
+
+test service_injected {the variable noteService and [my service]} -body {
+  body [get /note/has_service]
+} -result {1}
+
+test scaffold_html {} -setup {
+  ::trails::testing::reset_database
+} -body {
+  set a [request POST /note -form {title first stars 5}]
+  set loc [hdr $a location]
+  set b [get $loc]
+  set c [request POST $loc -form {_method PUT title changed}]
+  set d [get /note]
+  set e [get $loc/edit]
+  set f [request POST $loc -form {_method DELETE}]
+  set g [get $loc]
+  list [st $a] $loc [body $b] [st $c] [body $d] [body $e] [st $f] [hdr $f location] [st $g]
+} -result {303 /note/1 {show
+first} 303 {index
+[changed]} {edit
+changed} 303 /note 404}
+
+test scaffold_validation_html {} -setup {
+  ::trails::testing::reset_database
+} -body {
+  set r [request POST /note -form {stars 1}]
+  list [st $r] [regsub -all {\s+} [body $r] " "] [::domain::Note count]
+} -result {422 {create <title is required>} 0}
+
+test scaffold_json {} -setup {
+  ::trails::testing::reset_database
+} -body {
+  set h application/json
+  set a [request POST /note -json {{"title": "a", "stars": 4, "done": true}} -accept $h]
+  set b [request POST /note -json {{"title": "b", "stars": 1}} -accept $h]
+  set list [body [get /note -accept $h]]
+  set one [body [get /note/1 -accept $h]]
+  set upd [body [request PATCH /note/2 -json {{"stars": 9}} -accept $h]]
+  set starred [get /note/starred]
+  set bad [request POST /note -json {{"stars": 1}} -accept $h]
+  set del [request DELETE /note/1 -accept $h]
+  set miss [request DELETE /note/1 -accept $h]
+  list [st $a] [hdr $a location] $list $one $upd [body $starred] [hdr $starred X-Tag] [st $bad] [body $bad] [st $del] [st $miss] [body $miss]
+} -result {201 /note/1 {[{"id":1,"title":"a","stars":4,"done":true},{"id":2,"title":"b","stars":1,"done":null}]} {{"id":1,"title":"a","stars":4,"done":true}} {{"id":2,"title":"b","stars":9,"done":null}} {[{"id":1,"title":"a","stars":4,"done":true},{"id":2,"title":"b","stars":9,"done":null}]} starred 422 {{"errors":{"title":"title is required"}}} 204 404 {{"error":"Not Found"}}}
+
+cleanupTests

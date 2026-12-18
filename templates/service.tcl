@@ -4,10 +4,18 @@ namespace import ::trails::services::Service
 
 namespace eval ::services {
 
-    oo::class create __DOMAIN_NAME__Service {
-	
+  oo::class create __NAME__Service {
+    Service {
+      domain ::domain::__NAME__
     }
 
+    # Check an entity before it is saved
+    # method validate {entity} {
+    #   if {[$entity prop name] eq ""} {
+    #     ::trails::services::invalid {name {name is required}}
+    #   }
+    # }
+  }
 
-    namespace export __DOMAIN_NAME__Service
+  namespace export __NAME__Service
 }

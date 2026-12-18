@@ -1,149 +1,91 @@
-
 package require TclOO
 
-source $::env(TRAILS_HOME)/json/json.tcl
-
-namespace import ::sjson::*
-
+# Filters of every request (tfast register filter) and the error pages.
 namespace eval ::trails::filters {
 
-    namespace export FilterJson FilterHtmlTemplate
-    
-    oo::class create FilterJson {
+  namespace import ::trails::configs::config
 
-	method enter {request} {
-	    if {[$request prop content-type] == "application/json"} {
-		switch -regexp -- [$request prop method] {
-		    POST|PUT|DELETE {
-			set json_body [decode [$request prop body]]
-			$request prop body $json_body
-		    }
-		}
-	    }
-	    return $request
-	}
+  namespace export MethodOverride register_error_pages
 
-	method leave {request response} {
-	    if {[$response prop content-type] == "application/json"} {
-		if {[$response present body]} {
-
-		    set json_srt ""
-		    
-		    if {[$response present tpl-json-list]} {
-			set json_srt [encode list [$response prop body] -tpl [$response prop tpl-json-list]]
-		    } else if {[$response present tpl-json]} {
-			set json_srt [encode dict [$response prop body] -tpl [$response prop tpl-json]]
-		    } else {
-			set json_srt [encode value [$response prop body]]
-		    }
-		    
-		    $response prop body $json_srt
-		}
-	    }
-	    return $response
-	}
-	
-	method recover {request err} {
-	    if {[$request prop content-type] == "application/json"} {
-		set response [Response new]
-		set json_srt [encode value [dict create message $err]]
-		$response prop body $json_srt
-		return $response
-	    } 
-	}
+  # An HTML form can only send GET and POST: a POST with the field
+  # _method PUT, PATCH or DELETE (or the header X-HTTP-Method-Override)
+  # is routed as that method
+  proc method_override {req} {
+    if {[dict get $req method] ne "POST"} {
+      return $req
     }
-    
-    oo::class create FilterHtmlTemplate {
-	
-	variable render_file render_text template_path errors
-
-	constructor {} {
-	    my variable render_file render_text template_path errors
-	    set template_path [config get web template views]
-	    set render_file [config get web template render file]
-	    set render_text [config get web template render text]
-	    set errors [config get web template errors]
-	}
-
-	method leave {request response} {
-
-	    my variable render_file render_text template_path
-
-	    set tplpath $template_path
-	    set controller [$response prop controller]
-	    set action [$response prop action]
-
-	    if {[$response prop content-type] == "text/html"} {
-
-		set ctx [$response prop ctx]
-
-		if {[$response present tpl-name]} {
-		    set tplname [$response prop tpl-name]
-
-		    if {[string match /* $tplname]} {
-			# full path
-			set tplpath $tplpath$tplname.html
-		    } else {
-			# relative path
-			set tplpath $tplpath/$controller/$tplname.html
-		    }
-		    puts "::> 1 $tplpath"
-		    $response prop body [$render_file $tplpath $ctx]
-		} elseif {[$response present tpl-path]} {
-		    # full path
-		    set file [$response prop tpl-path]
-		    $response prop body [$render_file $file $ctx]
-		} elseif {[$response present tpl-text]} {
-		    set tpl [$response prop tpl-text]
-		    $response prop body [$render_text $tpl $ctx]
-		} else {
-
-		    if {$controller == "index" && $action == "index"} {
-			if {[file exists $tplpath/index.html]} {
-			    set tplpath $tplpath/index.html
-			} elseif {[file exists $tplpath/index/index.html]} {
-			    set tplpath $tplpath/index/index.html
-			} else {
-			    return -code error "template index.html,index/index.html not found"
-			}
-		    } else {
-			set tplpath $tplpath/$controller/$action.html
-		    }
-		    
-
-		    if {![file exists $tplpath]} {
-			return -code error "template ${tplpath} not found"
-		    }
-
-		    puts "::> $tplpath"
-		    $response prop body [$render_file $tplpath $ctx]
-		    
-		}
-	    }
-	    
-	    return $response
-	}
-	
-	method recover {request err} {
-	    if {[$request prop content-type] == "application/json"} {
-		set response [Response new]
-		set json_srt [encode value [dict create message $err]]
-		$response prop body $json_srt
-		return $response
-	    } 
-	}
-    }	
-
-    proc filter_json_enter {request} {
-
+    set m [::tfast::req header $req x-http-method-override]
+    if {$m eq "" && [string match -nocase application/x-www-form-urlencoded* [dict get $req ctype]]} {
+      set m [::tfast::req form $req _method]
     }
-
-    proc filter_json_leave {request response} {
-
+    set m [string toupper $m]
+    if {$m in {PUT PATCH DELETE}} {
+      dict set req method $m
     }
+    return $req
+  }
 
+  # The codes that a '*' in web.template.errors stands for
+  variable AnyStatus {400 401 403 404 405 413 415 422 429 500 501 502 503}
 
-    proc filter_json_recover {request err} {
-
+  # Error pages: web.template.errors is a list of {status N template FILE};
+  # status '*' is every error without a page of its own. They answer
+  # requests that want HTML, when the response is not HTML already
+  proc register_error_pages {} {
+    variable AnyStatus
+    set pages {}
+    set any ""
+    foreach e [config getdef web template errors {}] {
+      set status [dict getdef $e status ""]
+      set tpl [dict getdef $e template ""]
+      if {$tpl eq ""} { continue }
+      if {$status eq "*"} {
+        set any $tpl
+      } elseif {![dict exists $pages $status]} {
+        dict set pages $status $tpl
+      }
     }
+    if {$any ne ""} {
+      foreach s $AnyStatus {
+        if {![dict exists $pages $s]} {
+          dict set pages $s $any
+        }
+      }
+    }
+    dict for {status tpl} $pages {
+      ::tfast::tfast $status * [list req resp "::trails::filters::error_page [list $tpl] \$req \$resp"]
+    }
+    return $pages
+  }
+
+  proc error_page {tpl req resp} {
+    if {[string match text/html* [dict get $resp ctype]] || [dict get $resp kind] ne "text"} {
+      return $resp
+    }
+    set accept [string tolower [::tfast::req header $req accept]]
+    if {[string match *json* $accept] && ![string match *html* $accept]} {
+      return $resp
+    }
+    if {[string match *json* [string tolower [dict get $req ctype]]]} {
+      return $resp
+    }
+    set file [::trails::views::find $tpl]
+    if {$file eq ""} {
+      return $resp
+    }
+    set status [dict get $resp status]
+    set ctx [dict create status $status \
+               message [::tfast::http::server::Reason $status] \
+               path [dict get $req path] \
+               env [config getenv]]
+    if {[config is_dev]} {
+      dict set ctx error [dict get $resp error]
+    }
+    try {
+      set html [::trails::views::render_file $file $ctx]
+    } on error {err} {
+      return $resp
+    }
+    ::tfast::resp content-type [::tfast::resp body $resp $html] text/html
+  }
 }

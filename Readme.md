@@ -1,93 +1,248 @@
-	# TCL on Rails
+# Trails: TCL on Rails
 
-	In progress
+Um framework MVC para Tcl 9, sobre:
 
+- [tfast](https://github.com/mobilemindtech/tfast): o servidor HTTP (rotas, middlewares, workers);
+- [tcldb](https://github.com/mobilemindtech/tcldb): banco de dados (pool, models, migrations);
+- [sjson](https://github.com/mobilemindtech/tcl-sjson): JSON;
+- [tools](https://github.com/mobilemindtech/tcl-tools): `Props`;
+- [SimpleTemplater](https://github.com/mobilemindtec/tcl-simple-templater): templates HTML.
 
-### Features
+## Aplicação
 
-# Configurações
+```
+app.tcl                      ponto de entrada (./app.tcl <comando>)
+app/conf/application.yaml    configuração
+app/domain/*.tcl             models (::domain)
+app/services/*.tcl           services (::services)
+app/controllers/*.tcl        controllers (::controllers)
+app/views/                   templates
+app/migrations/NNN_*.sql     migrations
+app/assets/                  arquivos públicos (/public/...)
+tests/                       testes
+```
 
-* Banco de dados
-* Rotas
-* Filtros
-* Autenticação
+`app.tcl`:
 
-# Controller
+```tcl
+#!/usr/bin/env tclsh
+cd [file dirname [file normalize [info script]]]
+source deps.tcl
+set ::auto_path [linsert $::auto_path 0 [file normalize ./.tcl]]
+package require trails 0.2
+namespace import ::trails::*
+run_app
+```
 
-* Scaffold -> 
-  Os controlles devem ter ações padrão, como index, save, create, delete, edit, update, show
-* Actions -> 
-  Todas ações publcas devem ser identificadas como roras
-* Filters ->
-  Deve ser possível adicionar filtros no controller (enter, leave, recover)
-* Render templates
-  Deve ser possível reenderizar templates baseados em uma estrutura de pastas padrão
-* Render JSON
-  Deve ser possivel reenderizar um model como json
+## Comandos
 
-# Models
+```
+./app.tcl dev                      servidor em dev; reinicia quando um .tcl/.yaml/.sql muda
+./app.tcl dev -no-reload           servidor em dev, sem reiniciar
+./app.tcl prod                     servidor em prod
+./app.tcl serve ?dev|test|prod?    servidor
+./app.tcl migrate ?dev|test|prod?  aplica as migrations pendentes
+./app.tcl routes                   lista as rotas
+./app.tcl test ?-file GLOB? ?opções do tcltest?
+./app.tcl generate scaffold Person name:string age:int active:bool
+./app.tcl help
+```
 
-* Active record
-  O model deve ter ações padrão como get, list, save, delete, update, find, find_all
+`-config FILE` troca o arquivo de configuração. O ambiente vem de `TRAILS_ENV`
+(ou `ENV`): `dev` por padrão.
 
-# Banco de dados
+## Configuração
 
-* Migração de estrutura
-* MySQL
-* Postgres
-* SQLite
+```yaml
+log:
+  level: info
 
-# Jobs
+web:
+  server:
+    port: 5151
+    hostname: 0.0.0.0
+    workers: 1
+    log: -                       # access log: arquivo, ou - para stdout
+  template:
+    views: ./app/views
+    errors:                      # páginas de erro (para quem aceita HTML)
+      - status: 404
+        template: 404.html
+      - status: '*'
+        template: error.html
+  public:
+    assets: [./app/assets]
+    extensions: '*'
+  middlewares:                   # de ::tfast::middleware
+    - request_id
+    - security_headers
+    - origin_check
+    - {path: /api, use: "rate_limit limit 100 per 60"}
+  routes:                        # além das dos controllers
+    - path: /hello
+      methods: get
+      handler: Index.hello       # Controller.action, ou uma proc que recebe req
+  websocket:
+    path: /ws
+    handler: ::ws_handler        # proc {event sock data}
 
-* Baseado em cron
+datasource:
+  migrations: ./app/migrations
+  dev:
+    driver: sqlite3              # sqlite3, mysql, postgres
+    database: ./data/dev.db
+    pool_size: 1
+    auto_migrate: true           # aplica as migrations ao iniciar
+  prod:
+    driver: mysql
+    database: app
+    host: localhost
+    user: app
+    password: ${DB_PASSWORD}     # variáveis de ambiente: ${NOME} ou ${NOME:-padrão}
+```
 
-# Cache
+Em código: `config get web server port`, `config getdef chave ... padrão`,
+`config getenv`, `config is_dev` (`namespace import ::trails::configs::config`).
 
-* Not implemented yet
+## Models
 
-# Http
+São models do tcldb (`DBRecord`): veja o README do tcldb para consultas,
+relações, transações e JSON.
 
-* Multi thread (workers)
-* Websocket
+```tcl
+namespace import ::trails::domain::ActiveRecord
 
-# CLI
+namespace eval ::domain {
+  oo::class create Person {
+    ActiveRecord {
+      table_name person
+      fields {
+        id     {{id_ int key}     {json id int}}
+        name   {{name_ string}    {json name str}}
+        active {{active_ bool}    {json active bool}}
+      }
+    }
+  }
+}
 
-* Criação do projeto
-* Criação de model
-* Criação de service
-* Criação de view
-* Criação de controller
-  
-## CLI example
-	- create scaffold <model name> <fields>
-	- create model 	<model name> <fields>
-	- create controller -model <model name>
-	- create service -model <model name>
-	- create views -model <model name>
+set p [::domain::Person new name Ana]
+$p save
+::domain::Person find_all {name LIKE :n} {n A%} -orderby {name}
+```
 
+Helpers: `::trails::domain::fields`, `key`, `to_dict`, `to_dicts`, `pick`,
+`to_json`, `list_to_json`.
 
-##	HTTP
+## Services
 
-	Processar o conteúdo de um socket HTTP exige uma série de cuidados de segurança para evitar vulnerabilidades comuns, como injeção de código e acesso não autorizado. Aqui estão alguns passos importantes:
+```tcl
+namespace import ::trails::services::Service
 
-	1. **Validação do Conteúdo**: Sempre valide o conteúdo recebido no socket para garantir que ele está no formato esperado. Isso inclui verificar a estrutura do protocolo HTTP e o tipo dos dados.
+namespace eval ::services {
+  oo::class create PersonService {
+    Service {
+      domain ::domain::Person     ;# padrão: ::domain::<Nome> de <Nome>Service
+    }
+    method validate {entity} {
+      if {[$entity prop name] eq ""} {
+        ::trails::services::invalid {name {name is required}}
+      }
+    }
+  }
+}
+```
 
-	2. **Escape e Sanitização**: Escape e sanitize todo o conteúdo de entrada para evitar injeções de código malicioso, especialmente se os dados serão armazenados ou usados em outras partes da aplicação. Isso é particularmente importante se o conteúdo do socket for incorporado em HTML, JavaScript, SQL, ou outro formato interpretável.
+Métodos: `list ?where? ?params? ?options?`, `get id`, `find`, `count`, `exists`,
+`build values`, `create values`, `update id values`, `delete id`, `save entity`,
+`validate entity`, `with_transaction`, `with_new_transaction`.
 
-	3. **Proteção Contra Buffer Overflow**: Limite o tamanho dos dados lidos pelo socket para evitar estouro de buffer. Além disso, valide e trate os cabeçalhos `Content-Length` corretamente.
+## Controllers
 
-	4. **HTTPS e Criptografia**: Use HTTPS sempre que possível para garantir que a comunicação entre o cliente e o servidor esteja criptografada, prevenindo ataques de interceptação (man-in-the-middle).
+```tcl
+namespace import ::trails::controllers::Controller
 
-	5. **Controle de Timeouts**: Defina um timeout para o socket, tanto para a leitura quanto para a conexão. Isso impede que o servidor fique travado com conexões inativas ou em espera.
+namespace eval ::controllers {
+  oo::class create PersonController {
+    Controller {
+      scaffold true                      ;# ações padrão (abaixo)
+      domain ::domain::Person            ;# padrão: o do service, senão ::domain::<Nome>
+      route-path /people                 ;# padrão: /person (IndexController: /)
+      route-prefix /admin
+      allowed-methods {hello get,post}   ;# padrão: qualquer método
+      filters {* {auth enter *} save {audit leave post}}
+    }
 
-	6. **Autenticação e Autorização**: Implemente autenticação para identificar o cliente que está se conectando ao socket e restrinja o acesso conforme as permissões estabelecidas.
+    method hello {req} {
+      my render -text "hello, [my param $req name]"
+    }
+  }
+}
+```
 
-	7. **Limitação de Taxa (Rate Limiting)**: Implemente uma política de limitação de taxa para evitar que um cliente mal-intencionado sobrecarregue o servidor com um grande número de requisições.
+Todo método público que recebe o request é uma ação, em `/<path>/<ação>` e
+`/<path>/<ação>/:id`. Os métodos `enter {req}`, `leave {req resp}` e
+`recover {req err}` são filtros de todas as ações (quando não há `filters`).
+O service `<Nome>Service` fica na variável `<nome>Service` e em `[my service]`.
+Cada worker tem uma instância de cada controller.
 
-	8. **Verificação de Assinatura e Integridade**: Utilize técnicas como HMAC ou assinaturas digitais para garantir a integridade dos dados. Isso ajuda a verificar que o conteúdo não foi modificado em trânsito.
+Scaffold (uma ação com o mesmo nome substitui a padrão):
 
-	9. **Gerenciamento de Exceções**: Implemente um bom gerenciamento de exceções, logando erros sem expor informações sensíveis, para garantir que ataques de negação de serviço (DoS) ou outras falhas não levem ao encerramento abrupto do sistema.
+| Método e caminho | Ação | |
+|---|---|---|
+| `GET /person` | index | lista (HTML ou JSON) |
+| `GET /person/create` | create | formulário |
+| `POST /person` | save | cria; 303 para `/person/:id`, ou 201 em JSON |
+| `GET /person/:id` | show | |
+| `GET /person/:id/edit` | edit | formulário |
+| `PUT, PATCH /person/:id` | update | |
+| `DELETE /person/:id` | delete | |
 
-	10. **Firewall e Limitação de IPs**: Configure regras de firewall para restringir os IPs que podem se conectar ao socket e evite expor o socket publicamente se não for necessário.
+Formulários HTML usam `POST` com o campo `_method` (`PUT`, `PATCH`, `DELETE`).
+JSON é escolhido pelo `Accept` ou pelo corpo em JSON. Erros de validação dão 422.
 
-	Essas práticas ajudam a proteger a aplicação contra uma ampla gama de ameaças de segurança ao processar dados de um socket HTTP.
+Respostas:
+
+```tcl
+my render -text hello                       ;# e -html, -json, -status, -headers... (render do tfast)
+my render -model {name Ana}                 ;# views/<controller>/<ação>.html
+my render -view list -model $ctx            ;# views/<controller>/list.html; /list a partir de views/
+my render -tpl-text {Oi {{name}}} -model {name Ana}
+my render -json-entity $person              ;# e -json-entities $list
+my json {id 1 name Ana} {id int name str}   ;# com template do sjson
+my redirect /person 303
+my not_found
+return {json {{"x": 1}}}                    ;# listas também valem: {200 body text/plain}
+```
+
+Os templates recebem também `controller`, `action`, `base` e `env`. Para ler o
+request: `req param $req nome`, `req query`, `req form`, `req json`, `req header`,
+`my input $req` (formulário ou JSON), `my wants_json $req`.
+
+## Views
+
+SimpleTemplater: `{{var}}` (escapado), `{{var|safe}}`, `{% for x in lista %}`,
+`{% if x %}`, `{% extends ../templates/main.html %}`, `{% block nome %}`,
+`{% include form.html %}`. As tags `for`/`if` ficam em linhas próprias.
+
+## Testes
+
+```tcl
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] .. helper.tcl]
+
+test person_index {} -body {
+  dict get [::trails::testing::request GET /person -accept application/json] status
+} -result 200
+```
+
+`tests/helper.tcl` (criado pelo gerador) inicia a aplicação no ambiente `test`
+(com as migrations). `::trails::testing::request METHOD PATH ?-form d? ?-json t?
+?-accept t? ?-headers d?` passa pelos filtros e rotas do tfast sem servidor;
+`::trails::testing::reset_database ?tabela ...?` limpa as tabelas dos models.
+
+Testes do framework:
+
+```
+tclsh tests/all.tcl
+```

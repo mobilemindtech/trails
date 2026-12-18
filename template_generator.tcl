@@ -1,134 +1,283 @@
-
-set ::env(TRAILS_HOME) [expr {[file exists "./.tcl/trails"] == 1 ? "./.tcl/trails" : "./"}]
-
-
+# Code generator: ./app.tcl generate <what> <Name> ?field:type ...? ?-force? ?-driver D?
+#
+#   scaffold   domain, migration, service, controller, views and tests
+#   domain     app/domain/<name>.tcl and its test
+#   migration  app/migrations/NNN_create_<table>.sql
+#   service    app/services/<Name>Service.tcl and its test
+#   controller app/controllers/<Name>Controller.tcl and its test
+#   views      app/views/<name>/{index,show,create,edit,form}.html
+#
+# Types: string text int double bool date datetime (default string).
+# Existing files are kept, unless -force.
 namespace eval ::trails::template::generator {
 
-    namespace export \
-	generate-all \
-	generate-domain \
-	generate-service \
-	generate-controller \
-	generate-views
-    
-    proc generate-all {name} {
-	generate-domain $name
-	generate-service $name
-	generate-controller $name
-	generate-views $name
+  namespace export generate
+
+  variable types {
+    string   {tcl string sql {varchar(255)}  json str    input text}
+    text     {tcl string sql text            json str    input textarea}
+    int      {tcl int    sql integer         json int    input number}
+    double   {tcl double sql {double precision} json double input decimal}
+    bool     {tcl bool   sql boolean         json bool   input checkbox}
+    date     {tcl string sql date            json str    input date}
+    datetime {tcl string sql datetime        json str    input datetime-local}
+  }
+  variable aliases {integer int long int float double number double boolean bool str string}
+
+  proc templates_dir {} {
+    file join $::trails::home templates
+  }
+
+  proc generate {what args} {
+    set force 0
+    set driver ""
+    set rest {}
+    for {set i 0} {$i < [llength $args]} {incr i} {
+      set a [lindex $args $i]
+      switch -- $a {
+        -force { set force 1 }
+        -driver { set driver [lindex $args [incr i]] }
+        default { lappend rest $a }
+      }
+    }
+    set name [lindex $rest 0]
+    if {$name eq ""} {
+      return -code error "the name is required: generate $what <Name> ?field:type ...?"
+    }
+    if {![regexp {^[A-Za-z][A-Za-z0-9_]*$} $name]} {
+      return -code error "invalid name $name"
+    }
+    set m [model $name [lrange $rest 1 end] $driver]
+    dict set m force $force
+
+    switch -- $what {
+      scaffold - all {
+        gen_domain $m
+        gen_migration $m
+        gen_service $m
+        gen_controller $m
+        gen_views $m
+      }
+      domain { gen_domain $m }
+      migration { gen_migration $m }
+      service { gen_service $m }
+      controller { gen_controller $m }
+      views { gen_views $m }
+      default {
+        return -code error "invalid option $what: use scaffold, domain, migration, service, controller or views"
+      }
+    }
+  }
+
+  # What the templates need: names, fields and the SQL dialect
+  proc model {name specs driver} {
+    variable types
+    variable aliases
+    set Name [string toupper [string index $name 0]][string range $name 1 end]
+    set var [string tolower [string index $name 0]][string range $name 1 end]
+    set table [string tolower [regsub -all {([a-z0-9])([A-Z])} $var {\1_\2}]]
+
+    if {$driver eq ""} {
+      set driver sqlite3
+      catch {set driver [dict get [::trails::database::settings dev] driver]}
     }
 
-    proc generate-domain {name} {
+    set fields {}
+    foreach spec $specs {
+      lassign [split $spec :] f t
+      if {$t eq ""} { set t string }
+      set t [string tolower $t]
+      if {[dict exists $aliases $t]} { set t [dict get $aliases $t] }
+      if {![dict exists $types $t]} {
+        return -code error "unknown type $t of $f: use [join [dict keys $types] {, }]"
+      }
+      if {![regexp {^[a-z][a-z0-9_]*$} $f] || $f eq "id"} {
+        return -code error "invalid field name $f"
+      }
+      dict set fields $f $t
+    }
+    dict create Name $Name var $var table $table fields $fields driver $driver
+  }
 
-	set src  $::env(TRAILS_HOME)/templates/domain.tcl
-	set src_test $::env(TRAILS_HOME)/templates/domain-test.tcl
+  proc type_info {t key} {
+    variable types
+    dict get $types $t $key
+  }
 
-	copy $src ./app/domain/$name.tcl $name
-	copy $src_test ./tests/domain/$name.test $name
+  # ---- files
+
+  proc write {m dst contents} {
+    if {[file exists $dst] && ![dict get $m force]} {
+      puts "::> skip $dst: it exists (use -force to replace)"
+      return
+    }
+    file mkdir [file dirname $dst]
+    set fd [open $dst w]
+    fconfigure $fd -encoding utf-8
+    puts -nonewline $fd $contents
+    close $fd
+    puts "::> create $dst"
+  }
+
+  proc template {file m {extra {}}} {
+    set fd [open [file join [templates_dir] $file] r]
+    fconfigure $fd -encoding utf-8
+    set text [read $fd]
+    close $fd
+    string map [concat [list \
+      __NAME__ [dict get $m Name] \
+      __VAR__ [dict get $m var] \
+      __TABLE__ [dict get $m table]] $extra] $text
+  }
+
+  # tests/helper.tcl and tests/all.tcl, when the application has none
+  proc ensure_test_support {m} {
+    foreach {tpl dst} {test-helper.tcl ./tests/helper.tcl test-all.tcl ./tests/all.tcl} {
+      if {![file exists $dst] || ($dst eq "./tests/all.tcl" && ![string match *run_all* [read_file $dst]])} {
+        write [dict replace $m force 1] $dst [template $tpl $m]
+      }
+    }
+  }
+
+  proc read_file {f} {
+    set fd [open $f r]
+    set t [read $fd]
+    close $fd
+    return $t
+  }
+
+  proc gen_domain {m} {
+    set lines [list "        id {{id_ int key} {json id int}}"]
+    dict for {f t} [dict get $m fields] {
+      lappend lines "        $f {{${f}_ [type_info $t tcl]} {json $f [type_info $t json]}}"
+    }
+    write $m ./app/domain/[dict get $m var].tcl \
+      [template domain.tcl $m [list __FIELDS__ [join $lines \n]]]
+    ensure_test_support $m
+    write $m ./tests/domain/[dict get $m Name].test \
+      [template domain-test.tcl $m [list __SAMPLE__ [sample $m]]]
+  }
+
+  proc gen_service {m} {
+    write $m ./app/services/[dict get $m Name]Service.tcl [template service.tcl $m]
+    ensure_test_support $m
+    write $m ./tests/services/[dict get $m Name]Service.test \
+      [template service-test.tcl $m [list __SAMPLE__ [sample $m]]]
+  }
+
+  proc gen_controller {m} {
+    write $m ./app/controllers/[dict get $m Name]Controller.tcl [template controller.tcl $m]
+    ensure_test_support $m
+    write $m ./tests/controllers/[dict get $m Name]Controller.test \
+      [template controller-test.tcl $m [list __SAMPLE__ [sample $m]]]
+  }
+
+  proc gen_migration {m} {
+    set dir [config_migrations_dir]
+    set table [dict get $m table]
+    foreach f [glob -nocomplain -directory $dir *.sql] {
+      if {[string match *_create_${table}.sql [file tail $f]] && ![dict get $m force]} {
+        puts "::> skip migration of $table: $f exists"
+        return
+      }
+    }
+    set n 0
+    foreach f [glob -nocomplain -directory $dir *.sql] {
+      if {[regexp {^0*([0-9]+)} [file tail $f] -> v] && $v > $n} { set n $v }
+    }
+    set file [format %s/%03d_create_%s.sql $dir [incr n] $table]
+
+    set cols [list "  [key_column [dict get $m driver]]"]
+    dict for {f t} [dict get $m fields] {
+      set sql [type_info $t sql]
+      if {$t eq "double" && [dict get $m driver] eq "mysql"} { set sql double }
+      lappend cols "  ${f}_ $sql"
+    }
+    write $m $file "-- [dict get $m Name]\ncreate table $table (\n[join $cols ,\n]\n);\n"
+  }
+
+  proc config_migrations_dir {} {
+    if {[catch {::trails::database::migrations_dir} dir]} {
+      set dir ./app/migrations
+    }
+    return $dir
+  }
+
+  proc key_column {driver} {
+    switch -- $driver {
+      mysql { return "id_ int primary key auto_increment" }
+      postgres { return "id_ serial primary key" }
+      default { return "id_ integer primary key autoincrement" }
+    }
+  }
+
+  # A dict of sample values of the fields, for the tests
+  proc sample {m} {
+    set d {}
+    dict for {f t} [dict get $m fields] {
+      switch -- $t {
+        int { dict set d $f 1 }
+        double { dict set d $f 1.5 }
+        bool { dict set d $f 1 }
+        date { dict set d $f 2026-01-01 }
+        datetime { dict set d $f {2026-01-01 10:00:00} }
+        default { dict set d $f "$f 1" }
+      }
+    }
+    return [list $d]
+  }
+
+  proc gen_views {m} {
+    set dir ./app/views/[dict get $m var]
+    set var [dict get $m var]
+    set fields [dict keys [dict get $m fields]]
+
+    set ths [lmap f $fields { set _ "          <th>$f</th>" }]
+    set tds [lmap f $fields { set _ "          <td>{{it.$f}}</td>" }]
+    set rows [lmap f $fields { set _ "    <dt class=\"col-sm-3\">$f</dt><dd class=\"col-sm-9\">{{item.$f}}</dd>" }]
+    set inputs {}
+    dict for {f t} [dict get $m fields] {
+      lappend inputs [input $f $t]
     }
 
-    proc generate-service {name} {
+    write $m $dir/index.html [template index.html $m [list \
+      __HEADERS__ [join $ths \n] __CELLS__ [join $tds \n] __COLSPAN__ [expr {[llength $fields] + 2}]]]
+    write $m $dir/show.html [template show.html $m [list __ROWS__ [join $rows \n]]]
+    write $m $dir/create.html [template create.html $m]
+    write $m $dir/edit.html [template edit.html $m]
+    write $m $dir/form.html [template form.html $m [list __INPUTS__ [join $inputs \n]]]
 
-	set src  $::env(TRAILS_HOME)/templates/service.tcl
-	set src_test $::env(TRAILS_HOME)/templates/service-test.tcl
-
-	copy $src ./app/services/[get_domain_name $name]Service.tcl $name
-	copy $src_test ./tests/services/[get_domain_name $name]Service.test $name
+    # the layout the views extend
+    if {![file exists ./app/views/templates/main.html]} {
+      write $m ./app/views/templates/main.html [template main.html $m]
     }
+  }
 
-    proc generate-controller {name} {
-
-	set src  $::env(TRAILS_HOME)/templates/controller.tcl
-	set src_test $::env(TRAILS_HOME)/templates/controller-test.tcl
-
-	copy $src ./app/controllers/[get_domain_name $name]Controller.tcl $name
-	copy $src_test ./tests/controllers/[get_domain_name $name]Controller.test $name
+  proc input {f t} {
+    set label "    <label for=\"$f\" class=\"form-label\">$f</label>"
+    switch -- [type_info $t input] {
+      textarea {
+        set field "    <textarea id=\"$f\" name=\"$f\" class=\"form-control\" rows=\"4\">{{item.$f}}</textarea>"
+      }
+      checkbox {
+        return [join [list \
+          "  <div class=\"form-check mb-3\">" \
+          "    <input type=\"hidden\" name=\"$f\" value=\"0\">" \
+          "    <input type=\"checkbox\" id=\"$f\" name=\"$f\" value=\"1\" class=\"form-check-input\"" \
+          "{% if item.$f %}" \
+          "      checked" \
+          "{% endif %}" \
+          "    >" \
+          "    <label for=\"$f\" class=\"form-check-label\">$f</label>" \
+          "  </div>"] \n]
+      }
+      decimal {
+        set field "    <input type=\"number\" step=\"any\" id=\"$f\" name=\"$f\" value=\"{{item.$f}}\" class=\"form-control\">"
+      }
+      default {
+        set field "    <input type=\"[type_info $t input]\" id=\"$f\" name=\"$f\" value=\"{{item.$f}}\" class=\"form-control\">"
+      }
     }
-
-    proc generate-views {name} {
-
-	set index $::env(TRAILS_HOME)/templates/index.html
-	set create $::env(TRAILS_HOME)/templates/create.html
-	set edit $::env(TRAILS_HOME)/templates/edit.html
-	set show $::env(TRAILS_HOME)/templates/show.html
-	set form $::env(TRAILS_HOME)/templates/form.html
-
-	set viewspath ./app/views/$name
-
-	if {![file exists $viewspath]} {
-	    file mkdir $viewspath
-	}
-
-	copy $index $viewspath/index.html $name
-	copy $create $viewspath/create.htm $name
-	copy $edit $viewspath/edit.html $name
-	copy $show $viewspath/show.html $name
-	copy $form $viewspath/form.html $name
-    }
-
-    proc copy {src dst name} {
-
-	if {[file exists $dst]} {
-	    set max 3
-	    while 1 {
-		puts -nonewline "::> File $dst already exists, what do you want to do? Type replace (r), skip (s) or cancel (c): "
-		flush stdout
-		set resp [gets stdin]
-		switch $resp {
-		    r {
-			puts "::> File will be overritten"
-			file delete $dst
-			break
-		    }
-		    s {
-			puts "::> File will be skipped"
-			return
-		    }
-		    c {
-			puts "::> Cancelled"
-			exit
-		    }
-		    default {
-			puts "::> Invalid input"
-			incr {$max -1}
-			if {$max < 0} {
-			    puts "::> Maximum attempts achieved"
-			    exit
-			}
-		    }
-		}
-	    }
-	}
-
-	set dir [file dirname $dst]
-
-	if {![file exists $dir]} {
-	    file mkdir $dir
-	}
-	
-	set fds [open $src r]
-	set fdd [open $dst w+]
-
-	set domain_var $name
-	set domain_name [get_domain_name $name]
-
-
-	foreach line [split [read $fds] \n] {
-	    set newline [regsub __DOMAIN_NAME__ $line $domain_name]
-	    set newline [regsub __DOMAIN_VAR__ $newline $domain_var]
-	    puts $fdd $newline
-	}
-
-	close $fds
-	close $fdd
-
-	puts "::> File $dst was generated successfully!"
-	
-    }
-
-
-    proc get_domain_name {name} {
-	return [string toupper [string index $name 0]][string range $name 1 end]
-    }
+    join [list "  <div class=\"mb-3\">" $label $field "  </div>"] \n
+  }
 }
-

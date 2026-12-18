@@ -1,10 +1,16 @@
-{% extends "../templates/main.html" %}
+{% extends ../templates/main.html %}
 
-<form action="/__DOMAIN_VAR__/save" method="post">
+{% block title %}New __NAME__{% endblock %}
 
-  {% include form.html %}
-
-  <button class="btn btn-primart">Create</button>
-  
-</form>
-
+{% block body %}
+<div class="card text-dark text-start">
+  <div class="card-header"><h5 class="mb-0">New __NAME__</h5></div>
+  <div class="card-body">
+    <form action="{{base}}" method="post">
+      {% include form.html %}
+      <a href="{{base}}" class="btn btn-secondary">Cancel</a>
+      <button class="btn btn-primary">Create</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

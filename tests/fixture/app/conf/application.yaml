@@ -21,6 +21,20 @@ web:
     - path: /plain
       methods: get,post
       handler: ::plain_handler
+    - path: /api
+      enter:
+        - ::fake_auth
+      leave:
+        - ::mark
+      routes:
+        - path: /open
+          handler: Pages.hello
+        - path: /admin
+          roles: admin,root
+          routes:
+            - path: /panel
+              methods: get,post
+              handler: ::plain_handler
 datasource:
   test:
     driver: sqlite3

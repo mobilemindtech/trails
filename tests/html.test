@@ -1,0 +1,47 @@
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+::trails::testing::boot
+
+namespace eval ::htmltest {
+  namespace import ::trails::html::*
+
+  test html_escape {text and attributes are escaped} -body {
+    div -class {a"b} - {<b>&'x'}
+  } -result {<div class="a&quot;b">&lt;b&gt;&amp;&#39;x&#39;</div>}
+
+  test html_nesting {scripts nest and see the caller's variables} -body {
+    set items {a <b>}
+    ul -id list {
+      foreach i $items { li - $i }
+    }
+  } -result {<ul id="list"><li>a</li><li>&lt;b&gt;</li></ul>}
+
+  test html_booleans_void {boolean attributes, void elements, empty values} -body {
+    list [input -type checkbox -checked 1 -disabled 0 -name x -value ""] [br] [a -href "" - y]
+  } -result {{<input type="checkbox" checked name="x" value="">} <br> <a>y</a>}
+
+  test html_raw_text_comment {} -body {
+    p { t "a<" ; raw <i>b</i> ; comment c }
+  } -result {<p>a&lt;<i>b</i><!-- c --></p>}
+
+  test html_bad_attribute {an invalid name is an error, the stack is clean} -body {
+    list [catch {div {span -on\"x 1 - y}} err] $err [llength $::trails::html::Stack]
+  } -match glob -result {1 *invalid attribute* 0}
+
+  test html_capture_layout {capture and the layout pattern} -body {
+    proc layout {title body} {
+      document -title $title { main { uplevel 1 $body } }
+    }
+    set who ana
+    set out [layout Hi { h1 - "hello $who" }]
+    list [string match {<!doctype html>*<title>Hi</title>*<main><h1>hello ana</h1></main>*} $out] \
+      [capture { b - 1; i - 2 }]
+  } -result {1 <b>1</b><i>2</i>}
+
+  test html_in_controller {controllers import the tags} -body {
+    string trim [dict get [::trails::testing::request GET /site/pages/dsl] body]
+  } -result {<ul><li>1</li><li>2</li></ul>}
+}
+
+cleanupTests

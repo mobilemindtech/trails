@@ -88,6 +88,51 @@ test config_routes {} -body {
   list [body [get /configured]] [body [request POST /plain]]
 } -result {{hello 1} {plain POST}}
 
+test config_routes_nested {enter and leave of the parent, roles} -body {
+  set open [get /api/open]
+  set anon [get /api/admin/panel -accept application/json]
+  set user [get /api/admin/panel?user=bob&roles=guest -accept application/json]
+  set admin [request POST /api/admin/panel?user=ana&roles=x,admin]
+  list [body $open] [hdr $open X-Mark] [st $anon] [st $user] [st $admin] [body $admin] [hdr $admin X-Mark]
+} -result {{hello 1} api 401 403 200 {plain POST} api}
+
+test config_routes_listed_with_roles {} -body {
+  lmap r $::trails::app::routes {
+    if {![string match /api/* [dict get $r path]]} continue
+    list [dict get $r path] [dict getdef $r roles {}]
+  }
+} -result {{/api/open {}} {/api/admin/panel {admin root}}}
+
+test controller_roles {roles of the controller: a dict by action, or for all} -body {
+  set json {-accept application/json}
+  list \
+    [st [get /secure/panel {*}$json]] [st [get /secure/panel?user=bob&roles=staff]] \
+    [body [get /secure/panel?user=ana&roles=x,admin]] \
+    [body [get /secure/public]] [st [get /secure/me {*}$json]] [body [get /secure/me?user=bob]] \
+    [hdr [get /secure/panel] location] \
+    [st [get /staff?user=bob&roles=staff]] [st [get /staff?user=bob&roles=x]]
+} -result {401 403 {panel of ana} public 401 bob /login?next=%2Fsecure%2Fpanel 200 403}
+
+test controller_roles_in_routes {} -body {
+  lmap x $::trails::app::routes {
+    if {![string match /secure/* [dict get $x path]] || [string match */:id [dict get $x path]]} continue
+    list [dict get $x path] [dict get $x roles]
+  }
+} -result {{/secure/me *} {/secure/panel admin} {/secure/public {}}}
+
+test websocket_controller {handshake with roles, events, sockets} -body {
+  set ::chat_events {}
+  set anon [request GET /chat -accept application/json]
+  set ok [request GET /chat?user=ana&roles=x]
+  set cmd [dict get $ok body]
+  {*}$cmd open s1 {}
+  {*}$cmd text s1 hi
+  {*}$cmd text s1 fail
+  set during [body [get /chat/who]]
+  {*}$cmd close s1 {}
+  list [st $anon] [st $ok] [dict get $ok kind] $::chat_events $during [body [get /chat/who]]
+} -result {401 101 websocket {{open s1 ana} {message s1 ana hi} {message s1 ana fail} {close s1 1}} 1 0}
+
 test allowed_methods_405 {} -body {
   st [request POST /note/starred]
 } -result {405}

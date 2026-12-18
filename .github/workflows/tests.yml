@@ -1,0 +1,102 @@
+# Builds Tcl 9 from its release tarball (with the bundled Thread, sqlite3 and
+# tdbc), tjit at the commit of tfast's tclp.yaml, takes tcllib and clones the
+# dependencies of trails (make deps), then runs the test suite. Tcl, tjit and
+# tcllib are cached.
+name: tests
+on:
+  push:
+    branches: [master]
+    paths-ignore: ['**.md']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        tcl: ['9.0.4', '9.1.0']
+    env:
+      TCL_PREFIX: ${{ github.workspace }}/../tcl-${{ matrix.tcl }}
+      TJIT_DIR: ${{ github.workspace }}/../tjit
+      TCLLIB_DIR: ${{ github.workspace }}/../tcllib
+      TCLLIB_TAG: tcllib-2-0
+      DEPS_DIR: ${{ github.workspace }}/../deps
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Dependencies of trails
+        run: make deps DEPS_DIR="$DEPS_DIR"
+
+      - name: Cache Tcl ${{ matrix.tcl }}
+        id: tcl-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TCL_PREFIX }}
+          key: tcl-${{ matrix.tcl }}-${{ runner.os }}-pkgs-v1
+
+      # the release tarball, not the git tag: only it bundles the packages (pkgs/)
+      - name: Build Tcl ${{ matrix.tcl }}
+        if: steps.tcl-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL "https://prdownloads.sourceforge.net/tcl/tcl${{ matrix.tcl }}-src.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/tcl${{ matrix.tcl }}/unix"
+          # the bundled packages run the tclsh just built: its libtcl is here
+          export LD_LIBRARY_PATH="$PWD"
+          ./configure --prefix="$TCL_PREFIX" > /dev/null
+          make -j"$(nproc)" > /dev/null
+          make install > /dev/null
+
+      - name: Locate tclsh
+        run: |
+          tclsh=$(ls "$TCL_PREFIX"/bin/tclsh9.* | head -1)
+          echo "TCLSH=$tclsh" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$TCL_PREFIX/lib" >> "$GITHUB_ENV"
+          echo 'puts "Tcl [info patchlevel], Thread [package require Thread]"' | LD_LIBRARY_PATH="$TCL_PREFIX/lib" "$tclsh"
+
+      - name: tjit commit
+        id: tjit
+        run: |
+          commit=$(sed -n 's|.*/tjit\.git#\([0-9a-f]*\).*|\1|p' "$DEPS_DIR/tfast/tclp.yaml")
+          test -n "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Cache tjit
+        id: tjit-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TJIT_DIR }}
+          key: tjit-${{ steps.tjit.outputs.commit }}-tcl-${{ matrix.tcl }}-${{ runner.os }}-v1
+
+      - name: Build tjit
+        if: steps.tjit-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone -q https://github.com/mobilemindtech/tjit.git "$TJIT_DIR"
+          git -C "$TJIT_DIR" checkout -q "${{ steps.tjit.outputs.commit }}"
+          make -C "$TJIT_DIR/native" TCLSH="$TCLSH"
+
+      - name: Cache tcllib
+        id: tcllib-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TCLLIB_DIR }}
+          key: ${{ env.TCLLIB_TAG }}-v1
+
+      - name: Get tcllib
+        if: steps.tcllib-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$TCLLIB_DIR"
+          curl -sSfL "https://github.com/tcltk/tcllib/archive/refs/tags/$TCLLIB_TAG.tar.gz" | tar xz -C "$TCLLIB_DIR" --strip-components=1
+
+      # auth uses OpenSSL's libcrypto (libcrypto.so.3 on ubuntu)
+      - name: Packages
+        run: |
+          echo "TCLLIBPATH=$TJIT_DIR/lib $TCLLIB_DIR/modules" >> "$GITHUB_ENV"
+          export TCLLIBPATH="$TJIT_DIR/lib $TCLLIB_DIR/modules"
+          make check-deps TCLSH="$TCLSH" DEPS_DIR="$DEPS_DIR"
+
+      - name: Tests
+        run: make test TCLSH="$TCLSH" DEPS_DIR="$DEPS_DIR"

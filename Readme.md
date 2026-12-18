@@ -45,6 +45,10 @@ run_app
 ./app.tcl routes                   lista as rotas
 ./app.tcl test ?-file GLOB? ?opções do tcltest?
 ./app.tcl generate scaffold Person name:string age:int active:bool
+./app.tcl generate auth            model User e a migration da tabela app_user
+./app.tcl user add ana -roles admin,editor ?-password P?
+./app.tcl user list | passwd NOME | roles NOME a,b | enable NOME | disable NOME
+./app.tcl user totp NOME ?-off?    segredo do Google Authenticator (e a URI do QR code)
 ./app.tcl help
 ```
 
@@ -82,6 +86,16 @@ web:
     - path: /hello
       methods: get
       handler: Index.hello       # Controller.action, ou uma proc que recebe req
+    - path: /api                 # rotas aninhadas herdam enter, leave e roles
+      enter: [::api_key]         # procs {req}
+      leave: [::audit]           # procs {req resp}
+      routes:
+        - {path: /status, handler: ::status}
+        - path: /admin
+          roles: admin,root      # "*": qualquer usuário logado
+          routes:
+            - {path: /stats, methods: [get, post], handler: Admin.stats}
+            - {path: /live, websocket: true, handler: ::live}   # proc {event sock data}
   websocket:
     path: /ws
     handler: ::ws_handler        # proc {event sock data}
@@ -99,6 +113,20 @@ datasource:
     host: localhost
     user: app
     password: ${DB_PASSWORD}     # variáveis de ambiente: ${NOME} ou ${NOME:-padrão}
+
+auth:                            # usuários no banco: ./app.tcl generate auth
+  enabled: true
+  secret: ${AUTH_SECRET}         # assina as sessões: 32 caracteres ou mais
+  model: ::domain::User
+  max_age: 86400
+  secure_cookie: false           # true atrás de HTTPS
+  login: /login                  # "" para não registrar
+  logout: /logout
+  home: /
+  login_rate: 10 60              # tentativas por segundos, por endereço
+  issuer: minha-app              # nome no app autenticador
+  rules:                         # prefixos e os papéis que exigem
+    - {path: /reports, roles: "admin,manager"}
 ```
 
 Em código: `config get web server port`, `config getdef chave ... padrão`,
@@ -218,6 +246,87 @@ Os templates recebem também `controller`, `action`, `base` e `env`. Para ler o
 request: `req param $req nome`, `req query`, `req form`, `req json`, `req header`,
 `my input $req` (formulário ou JSON), `my wants_json $req`.
 
+Papéis por controller: `roles admin,staff` vale para todas as ações;
+um dict dá os papéis por ação, com `*` para as demais e `{}` para pública:
+
+```tcl
+Controller {
+  roles {* admin index {} me *}    ;# index pública, me para qualquer usuário logado
+}
+```
+
+Sem usuário, quem pede HTML vai para `/login?next=...` e quem pede JSON
+(ou manda `Authorization`) recebe 401; sem o papel, 403. `./app.tcl routes`
+mostra os papéis de cada rota.
+
+### Websocket
+
+```tcl
+oo::class create ChatController {
+  Controller {
+    websocket true            ;# GET /chat faz o upgrade
+    roles {websocket *}       ;# papéis checados antes do upgrade
+  }
+  method on_open {sock info} {          ;# info: path params query headers remote ctx
+    my broadcast "[my socket_user $sock] entrou" text $sock
+  }
+  method on_message {sock text} { my broadcast $text }
+  method on_binary {sock bytes} {}
+  method on_close {sock} {}
+  method online {req} { my json [dict create n [llength [my sockets]]] {n int} }  ;# /chat/online
+}
+```
+
+`my send sock data ?text|binary?`, `my broadcast data ?type? ?except?`,
+`my sockets`, `my socket_info sock ?key?`, `my socket_user sock`,
+`my close_socket sock ?code? ?reason?`. Os sockets são do worker: com mais de
+um worker, `broadcast` alcança só os clientes daquele worker.
+
+## Autenticação
+
+`./app.tcl generate auth` cria `app/domain/user.tcl` (campos `username`,
+`password`, `roles`, `active`, `totp_secret`) e a migration. Com `auth.enabled`,
+todo request com sessão válida (cookie `trails_session`, HttpOnly e SameSite=Lax,
+ou `Authorization: Bearer TOKEN`) traz `req get $req user`, `user_id` e `roles`.
+
+- `GET /login` mostra o formulário (`app/views/login.html` se existir, com
+  `next`, `error`, `username`, `otp`, `action`); `POST /login` aceita
+  formulário (redireciona para `next`) ou JSON (`{"token", "user", "roles"}`).
+  `POST /logout` apaga o cookie.
+- Senhas: PBKDF2-HMAC-SHA256 com 600 mil iterações e salt aleatório (libcrypto do
+  OpenSSL via FFI do tjit); hashes com menos iterações são refeitos no login.
+- Sessão: `id.expira.HMAC-SHA256(secret)`, que inclui parte do hash da senha:
+  trocar a senha encerra as sessões. Usuário desativado também perde a sessão.
+- Segundo fator: `./app.tcl user totp ana` gera o segredo e a URI `otpauth://`
+  (Google Authenticator, Authy, 1Password...). Com ele, o login pede o código
+  de 6 dígitos (TOTP, RFC 6238).
+- Em código: `::trails::auth::check $req {admin}`, `::trails::auth::current_user $req`,
+  `::trails::auth::require_middleware {admin}` (middleware do tfast),
+  `::trails::auth::password::hash`, `::trails::auth::totp::verify`.
+
+## HTML em Tcl
+
+Controllers (e `app/views/*.tcl`) têm as tags de `::trails::html`:
+`tag ?-atributo valor ...? ?- texto? ?script?`. Texto e atributos são escapados.
+
+```tcl
+method index {req} {
+  set people [my service list]
+  my render -html [document -title Pessoas -css /app.css {
+    h1 - Pessoas
+    ul -class list {
+      foreach p $people { li - [$p prop name] }
+    }
+    input -type checkbox -name ok -checked 1    ;# booleanos: checked, ou nada com 0
+  }]
+}
+```
+
+`t texto` (texto escapado), `raw html`, `comment`, `capture script`,
+`document ?-title -lang -css -js -head -body-attrs? script`; `source` e `time`
+são `tag source`/`tag time`. Um layout é uma proc:
+`proc layout {title body} { document -title $title { main { uplevel 1 $body } } }`.
+
 ## Views
 
 SimpleTemplater: `{{var}}` (escapado), `{{var|safe}}`, `{% for x in lista %}`,
@@ -246,3 +355,15 @@ Testes do framework:
 ```
 tclsh tests/all.tcl
 ```
+
+## Desenvolvimento do trails
+
+```
+make deps          clona tfast, tcldb, tcl-sjson, tcl-tools e tcl-simple-templater em .deps
+make check-deps    confere os pacotes (tjit, tcllib, tdbc, libcrypto...)
+make test          roda os testes (TEST=html.test para alguns arquivos)
+make install       instala em [info library]/trails (LIBDIR=..., DESTDIR=...)
+```
+
+O tjit (usado pelo tfast) tem código nativo e não é clonado pelo `make deps`.
+O CI (`.github/workflows/tests.yml`) roda os testes com Tcl 9.0 e 9.1.

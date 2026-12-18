@@ -171,7 +171,7 @@ namespace eval ::trails::testing {
   proc url_encode {s} {
     set out ""
     foreach b [split [encoding convertto utf-8 $s] ""] {
-      if {[string match {[A-Za-z0-9._~-]} $b]} {
+      if {[string is alnum -strict $b] && [scan $b %c] < 128 || $b in {. _ ~ -}} {
         append out $b
       } else {
         append out [format %%%02X [scan $b %c]]

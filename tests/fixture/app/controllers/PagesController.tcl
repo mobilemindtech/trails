@@ -14,6 +14,7 @@ namespace eval ::controllers {
     }
     method enter {req} { error "not used: there are config filters" }
     method hello {req} { my render -text "hello [req get $req audited]" }
+    method dsl {req} { my render -html [ul { foreach i {1 2} { li - $i } }] }
     method noargs {} { my render -text "no args [my action]" }
     method list1 {req} { return {201 created text/plain} }
     method list2 {req} { return {json {{"a": 1}}} }

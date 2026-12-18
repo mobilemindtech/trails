@@ -7,6 +7,8 @@
 #   controller app/controllers/<Name>Controller.tcl and its test
 #   views      app/views/<name>/{index,show,create,edit,form}.html
 #
+#   auth       app/domain/user.tcl and the migration of app_user (users of auth)
+#
 # Types: string text int double bool date datetime (default string).
 # Existing files are kept, unless -force.
 namespace eval ::trails::template::generator {
@@ -39,6 +41,9 @@ namespace eval ::trails::template::generator {
         -driver { set driver [lindex $args [incr i]] }
         default { lappend rest $a }
       }
+    }
+    if {$what eq "auth"} {
+      return [gen_auth [dict create force $force driver $driver]]
     }
     set name [lindex $rest 0]
     if {$name eq ""} {
@@ -194,6 +199,43 @@ namespace eval ::trails::template::generator {
       lappend cols "  ${f}_ $sql"
     }
     write $m $file "-- [dict get $m Name]\ncreate table $table (\n[join $cols ,\n]\n);\n"
+  }
+
+  # The model of the users of auth (::domain::User) and its migration
+  proc gen_auth {m} {
+    set driver [dict get $m driver]
+    if {$driver eq ""} {
+      set driver sqlite3
+      catch {set driver [dict get [::trails::database::settings dev] driver]}
+    }
+    dict set m Name User
+    dict set m var user
+    dict set m table app_user
+    write $m ./app/domain/user.tcl [template user.tcl $m]
+
+    set dir [config_migrations_dir]
+    foreach f [glob -nocomplain -directory $dir *_create_app_user.sql] {
+      puts "::> skip migration of app_user: $f exists"
+      return
+    }
+    set n 0
+    foreach f [glob -nocomplain -directory $dir *.sql] {
+      if {[regexp {^0*([0-9]+)} [file tail $f] -> v] && $v > $n} { set n $v }
+    }
+    set active [expr {$driver eq "mysql" ? "tinyint(1) not null default 1" : "boolean not null default 1"}]
+    if {$driver eq "postgres"} { set active "boolean not null default true" }
+    write $m [format %s/%03d_create_app_user.sql $dir [incr n]] [join [list \
+      "-- users of auth" \
+      "create table app_user (" \
+      "  [key_column $driver]," \
+      "  username_ varchar(100) not null," \
+      "  password_ varchar(255) not null," \
+      "  roles_ varchar(255)," \
+      "  active_ $active," \
+      "  totp_secret_ varchar(64)" \
+      ");" \
+      "create unique index app_user_username on app_user (username_);" ""] \n]
+    puts "::> add to app/conf/application.yaml:\n\nauth:\n  enabled: true\n  secret: \${AUTH_SECRET}\n\n::> then: ./app.tcl migrate; ./app.tcl user add NAME -roles admin"
   }
 
   proc config_migrations_dir {} {

@@ -18,6 +18,9 @@ foreach f {
   domain/active_record.tcl
   services/service.tcl
   views/views.tcl
+  html/html.tcl
+  auth/crypto.tcl
+  auth/auth.tcl
   controllers/controller.tcl
   filters/filters.tcl
   testing/testing.tcl
@@ -56,11 +59,30 @@ namespace eval ::trails::app {
     variable loaded
     if {$loaded} { return }
     set loaded 1
-    foreach dir {domain services controllers} {
-      foreach f [lsort [glob -nocomplain -directory ./app/$dir -types f *.tcl]] {
+    foreach dir {domain services filters handlers views controllers} {
+      foreach f [find_tcl ./app/$dir] {
         uplevel #0 [list source $f]
       }
     }
+  }
+
+  # The .tcl files below a directory, sorted (those of a directory before
+  # those of its subdirectories)
+  proc find_tcl {dir} {
+    set result [lsort [glob -nocomplain -directory $dir -types f *.tcl]]
+    foreach d [lsort [glob -nocomplain -directory $dir -types d *]] {
+      lappend result {*}[find_tcl $d]
+    }
+    return $result
+  }
+
+  # log.level of the config, or TRAILS_LOG_LEVEL
+  proc configure_log {} {
+    set level [config getdef log level info]
+    if {[info exists ::env(TRAILS_LOG_LEVEL)] && $::env(TRAILS_LOG_LEVEL) ne ""} {
+      set level $::env(TRAILS_LOG_LEVEL)
+    }
+    logger::setlevel $level
   }
 
   # Start the application, without serving:
@@ -73,11 +95,7 @@ namespace eval ::trails::app {
 
     config init [dict get $opts -config]
 
-    set level [config getdef log level info]
-    if {[info exists ::env(TRAILS_LOG_LEVEL)] && $::env(TRAILS_LOG_LEVEL) ne ""} {
-      set level $::env(TRAILS_LOG_LEVEL)
-    }
-    logger::setlevel $level
+    configure_log
 
     if {[::trails::database::init]} {
       set migrate [dict get $opts -migrate]
@@ -117,7 +135,8 @@ namespace eval ::trails::app {
 
     ::trails::filters::register_error_pages
 
-    set routes [::trails::controllers::register_all]
+    set routes [::trails::auth::configure]
+    lappend routes {*}[::trails::controllers::register_all]
     lappend routes {*}[register_config_routes]
 
     set ws [config getdef web websocket {}]
@@ -144,17 +163,56 @@ namespace eval ::trails::app {
     ::tfast::tfast use $path [$cmd {*}[lrange $mw 1 end]]
   }
 
-  # Routes of web.routes: {path P methods get,post handler H}, where the
-  # handler is Controller.action (an action of ::controllers::<Controller>Controller)
-  # or the name of a proc that takes the request
-  proc register_config_routes {} {
+  # Routes of web.routes. Each item:
+  #   path      the path, below the path of the item that holds it
+  #   methods   get,post... (default get)
+  #   handler   Controller.action (of ::controllers::<Controller>Controller),
+  #             or a proc that takes the request
+  #   enter     procs {req} run before the handler: return the request or a response
+  #   leave     procs {req resp} run after it: return the response
+  #   roles     admin,root: the user of the request (see auth) must have
+  #             one of these roles ("*": any user), else 401 (or the login
+  #             page) or 403
+  #   websocket true: the handler is a proc {event sock data}
+  #   routes    items below this path, which get its enter, leave and roles
+  proc register_config_routes {{items ""} {prefix ""} {enter {}} {leave {}} {roles {}} {top 1}} {
+    if {$top} {
+      set items [config getdef web routes {}]
+    }
     set result {}
-    foreach r [config getdef web routes {}] {
-      set path [dict getdef $r path ""]
+    foreach r $items {
+      set path $prefix[dict getdef $r path ""]
       set handler [dict getdef $r handler ""]
-      if {$path eq "" || $handler eq ""} {
-        return -code error -errorcode {TRAILS CONFIG} "web.routes: path and handler are required: $r"
+      set r_enter [concat $enter [dict getdef $r enter {}]]
+      set r_leave [concat [dict getdef $r leave {}] $leave]
+      set r_roles [::trails::auth::parse_roles [dict getdef $r roles ""]]
+      if {![llength $r_roles]} { set r_roles $roles }
+
+      if {[dict exists $r routes]} {
+        lappend result {*}[register_config_routes [dict get $r routes] $path $r_enter $r_leave $r_roles 0]
       }
+      if {$handler eq ""} {
+        if {![dict exists $r routes]} {
+          return -code error -errorcode {TRAILS CONFIG} "web.routes: $path has no handler and no routes"
+        }
+        continue
+      }
+      if {$path eq ""} {
+        return -code error -errorcode {TRAILS CONFIG} "web.routes: a route without path: $r"
+      }
+
+      # enter (which authenticates), then the roles
+      set before $r_enter
+      if {[llength $r_roles]} {
+        lappend before [::trails::auth::require_middleware $r_roles]
+      }
+
+      if {[string is true -strict [dict getdef $r websocket false]]} {
+        ::tfast::tfast websocket $path {*}$before $handler
+        lappend result [dict create methods websocket path $path action $handler controller {} roles $r_roles]
+        continue
+      }
+
       set methods [split [dict getdef $r methods get] ,]
       if {[regexp {^(\w+)\.(\w+)$} $handler -> ctrl action]} {
         set cls ::controllers::[string toupper [string index $ctrl 0]][string range $ctrl 1 end]Controller
@@ -168,9 +226,9 @@ namespace eval ::trails::app {
         set cls {}
       }
       foreach m $methods {
-        ::tfast::tfast [string trim $m] $path $code
+        ::tfast::tfast [string trim $m] $path {*}$before $code {*}$r_leave
       }
-      lappend result [dict create methods $methods path $path action $handler controller $cls]
+      lappend result [dict create methods $methods path $path action $handler controller $cls roles $r_roles]
     }
     return $result
   }
@@ -184,7 +242,9 @@ namespace eval ::trails::app {
       if {[dict get $r controller] ne ""} {
         set target "[namespace tail [dict get $r controller]].$target"
       }
-      puts [format "::>   %-14s %-28s %s" $methods [dict get $r path] $target]
+      set roles [dict getdef $r roles {}]
+      puts [format "::>   %-14s %-28s %s%s" $methods [dict get $r path] $target \
+              [expr {[llength $roles] ? "  roles: [join $roles ,]" : ""}]]
     }
   }
 
@@ -214,6 +274,9 @@ Usage: ./app.tcl <command> [-config FILE]
   test ?-file GLOB? ?tcltest options?   run the tests (environment test)
   generate <scaffold|domain|migration|service|controller|views> <Name> ?field:type ...? ?-force?
                           generate code. Types: string text int double bool date datetime
+  generate auth           the model User and its migration, for auth
+  user ?env? add NAME ?-roles a,b? ?-password P?   users of auth (also: list, passwd,
+                          roles NAME a,b, enable, disable, totp ?-off?, delete)
   help
 }
 }
@@ -254,6 +317,7 @@ proc ::trails::run_app {} {
     migrate {
       if {$env ne ""} { ::trails::configs::setenv $env }
       config init $config_file
+      ::trails::app::configure_log
       if {![::trails::database::init]} {
         puts "::> no datasource for [config getenv]"
         exit 1
@@ -273,6 +337,17 @@ proc ::trails::run_app {} {
       }
       set rc [catch {exec [info nameofexecutable] ./tests/all.tcl {*}$rest >@stdout 2>@stderr}]
       exit $rc
+    }
+    user {
+      if {$env ne "" && $env in {dev test prod}} { ::trails::configs::setenv $env; set rest [lrange $rest 1 end] }
+      config init $config_file
+      ::trails::app::configure_log
+      ::trails::database::init
+      ::trails::app::load_app
+      if {[catch {::trails::auth::cli {*}$rest} err]} {
+        puts "::> $err"
+        exit 1
+      }
     }
     generate {
       if {[catch {config init $config_file}]} {

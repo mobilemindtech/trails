@@ -13,6 +13,7 @@ package require tools
 #       route-prefix /admin                 ;# default: none
 #       allowed-methods {hello get,post}    ;# action methods (default: any)
 #       filters {* {auth enter *} save {audit leave post}}
+#       roles {* user delete admin index {}}   ;# or "admin,root" for every action
 #     }
 #     method hello {req} { my render -text "hello, [req param $req name]" }
 #   }
@@ -49,7 +50,7 @@ namespace eval ::trails::controllers {
   }
 
   # methods of controllers that are not actions
-  variable Reserved {enter leave recover destroy}
+  variable Reserved {enter leave recover destroy on_open on_message on_binary on_close}
 
   namespace export Controller AppController
 
@@ -136,6 +137,17 @@ namespace eval ::trails::controllers {
     foreach cls [controller_classes] {
       set obj [instance $cls]
       foreach r [routes $obj] {
+        if {[dict get $r methods] eq "websocket"} {
+          # the handshake is a GET: the roles are checked before it
+          set enter {}
+          if {[llength [dict get $r roles]]} {
+            lappend enter [::trails::auth::require_middleware [dict get $r roles]]
+          }
+          ::tfast::tfast websocket [dict get $r path] {*}$enter \
+            [list {event sock data} "::trails::controllers::ws_event [list $obj] \$event \$sock \$data"]
+          lappend all [dict merge $r [dict create controller $cls]]
+          continue
+        }
         set handler [list req "::trails::controllers::dispatch [list $obj [dict get $r action]] \$req"]
         foreach m [dict get $r methods] {
           ::tfast::tfast $m [dict get $r path] $handler
@@ -144,6 +156,11 @@ namespace eval ::trails::controllers {
       }
     }
     return $all
+  }
+
+  # Called by the websocket of a controller
+  proc ws_event {obj event sock data} {
+    [info object namespace $obj]::my Trails_ws $event $sock $data
   }
 
   # The response of the value an action returned
@@ -201,6 +218,13 @@ namespace eval ::trails::controllers {
         set Base /$Base
       }
 
+      # the tags of the HTML DSL, in the methods of the controller
+      if {[string is true -strict [dict getdef $Cfg html-dsl true]]} {
+        namespace eval [info object namespace [self]] {
+          namespace import ::trails::html::*
+        }
+      }
+
       # the service <Name>Service, in the variable <name>Service
       set Service ""
       set scls ::services::${Name}Service
@@ -241,22 +265,32 @@ namespace eval ::trails::controllers {
       set routes {}
       set root [expr {$Base eq "" ? "/" : $Base}]
 
+      set ws [string is true -strict [dict getdef $Cfg websocket false]]
+      if {$ws} {
+        lappend routes [dict create action websocket methods websocket path $root \
+                          roles [my Trails_roles websocket]]
+      }
+
       dict for {action spec} $::trails::controllers::ScaffoldRoutes {
         if {!$scaffold && ![dict exists $actions $action]} { continue }
+        # the websocket answers at the path of the controller
+        if {$ws && $action eq "index"} { continue }
         lassign $spec methods sub
         if {[dict exists $allowed $action]} {
           set methods [dict get $allowed $action]
         }
         lappend routes [dict create action $action \
                           methods [split $methods ,] \
-                          path [expr {$sub eq "" ? $root : "$Base$sub"}]]
+                          path [expr {$sub eq "" ? $root : "$Base$sub"}] \
+                          roles [my Trails_roles $action]]
       }
 
       dict for {action nargs} $actions {
         if {[dict exists $::trails::controllers::ScaffoldRoutes $action]} { continue }
         set methods [split [dict getdef $allowed $action any] ,]
-        lappend routes [dict create action $action methods $methods path $Base/$action]
-        lappend routes [dict create action $action methods $methods path $Base/$action/:id]
+        set roles [my Trails_roles $action]
+        lappend routes [dict create action $action methods $methods path $Base/$action roles $roles]
+        lappend routes [dict create action $action methods $methods path $Base/$action/:id roles $roles]
       }
       return $routes
     }
@@ -266,6 +300,13 @@ namespace eval ::trails::controllers {
     method Trails_dispatch {action req} {
       set Action $action
       set Request $req
+      set roles [my Trails_roles $action]
+      if {[llength $roles]} {
+        set req [::trails::auth::require $roles $req]
+        if {[::tfast::http::is_response $req]} {
+          return $req
+        }
+      }
       set method [string tolower [dict get $req method]]
       lassign [my Trails_filters $action $method] enter leave recover
 
@@ -315,6 +356,20 @@ namespace eval ::trails::controllers {
       return $response
     }
 
+    # The roles an action needs: the option roles is "admin,root" for every
+    # action, or a dict {action roles ...} where * is every other action
+    # and "" is none (public)
+    method Trails_roles {action} {
+      set spec [dict getdef $Cfg roles ""]
+      if {[llength $spec] <= 1} {
+        return [::trails::auth::parse_roles $spec]
+      }
+      if {[dict exists $spec $action]} {
+        return [::trails::auth::parse_roles [dict get $spec $action]]
+      }
+      ::trails::auth::parse_roles [dict getdef $spec * ""]
+    }
+
     # The filters of an action: {enter leave recover}, lists of methods.
     # Config filters: {action-or-* {method type methods} ...}, where the
     # value can also be a list of {method type methods}
@@ -349,6 +404,81 @@ namespace eval ::trails::controllers {
         }
       }
       list $enter $leave $recover
+    }
+
+    # ---- websocket: Controller {websocket true}
+    #
+    # The handshake is GET /<path>; its roles are those of the action
+    # "websocket" (option roles). The events go to the methods:
+    #   on_open {sock info}     info: path params query headers remote ctx
+    #                           (ctx has user and roles, with auth)
+    #   on_message {sock text}
+    #   on_binary {sock bytes}
+    #   on_close {sock}
+    # The sockets belong to the worker: broadcast reaches the clients of
+    # this worker only.
+
+    method Trails_ws {event sock data} {
+      my variable Sockets
+      if {![info exists Sockets]} { set Sockets {} }
+      set method [dict get {open on_open text on_message binary on_binary close on_close} $event]
+      switch -- $event {
+        open { dict set Sockets $sock $data }
+      }
+      try {
+        if {$method in [info object methods [self] -all -private]} {
+          if {$event eq "close"} {
+            my $method $sock
+          } else {
+            my $method $sock $data
+          }
+        }
+      } on error {err opts} {
+        ${::trails::controllers::log}::error "websocket $event of [info object class [self]]: [dict get $opts -errorinfo]"
+      } finally {
+        if {$event eq "close"} {
+          dict unset Sockets $sock
+        }
+      }
+      return
+    }
+
+    # Send to a client: false when it is closed
+    method send {sock data {type text}} {
+      ::tfast::ws_send $sock $data $type
+    }
+
+    # Send to every client of the controller (in this worker), but except
+    method broadcast {data {type text} {except ""}} {
+      set n 0
+      foreach sock [my sockets] {
+        if {$sock eq $except} { continue }
+        if {[::tfast::ws_send $sock $data $type]} { incr n }
+      }
+      return $n
+    }
+
+    method sockets {} {
+      my variable Sockets
+      if {![info exists Sockets]} { return {} }
+      dict keys $Sockets
+    }
+
+    # The info of open of a client: path params query headers remote ctx
+    method socket_info {sock {key ""}} {
+      my variable Sockets
+      if {![info exists Sockets] || ![dict exists $Sockets $sock]} { return "" }
+      if {$key eq ""} { return [dict get $Sockets $sock] }
+      dict getdef [dict get $Sockets $sock] $key ""
+    }
+
+    # The user of a client (with auth), or ""
+    method socket_user {sock} {
+      dict getdef [my socket_info $sock ctx] user ""
+    }
+
+    method close_socket {sock {code 1000} {reason ""}} {
+      ::tfast::ws_close $sock $code $reason
     }
 
     # ---- helpers for actions

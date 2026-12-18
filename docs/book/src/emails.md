@@ -40,8 +40,12 @@ O transporte padrão é `log` em dev, `test` em test e `smtp` em prod.
   -attachments [list [list nota.pdf application/pdf $bytes]]
 ```
 
-`-to`, `-cc` e `-bcc` aceitam listas. Cada anexo é `{nome tipo bytes}`. Endereços e assuntos com quebras de
-linha são recusados (evita injeção de cabeçalhos). `-bcc` vai só para o
+`-to`, `-cc` e `-bcc` aceitam listas, com um endereço por item: `a@b.com` ou
+`Nome <a@b.com>`. Endereços com vírgulas, ponto e vírgula, aspas, chaves,
+espaços ou sem domínio são recusados, porque acrescentariam destinatários.
+`::trails::mail::addr_spec texto` devolve o endereço, ou `""`: use-o para
+validar e-mails de formulários. Cada anexo é `{nome tipo bytes}`. Endereços, assunto, `-reply-to` e
+`-headers` com quebras de linha são recusados (evita injeção de cabeçalhos). `-bcc` vai só para o
 envelope SMTP, não para os cabeçalhos.
 
 ## Mailers
@@ -93,6 +97,7 @@ Recebemos o seu pedido #{{order.id}}.
 
 `my mail` aceita as opções de `send` e mais `-view` e `-model`. Com os dois
 arquivos, a mensagem é `multipart/alternative`; com um só, tem só essa parte.
+Os valores são escapados no `.html`; no `.txt` saem como são (`<`, `&`).
 
 `./app.tcl generate mailer Order` cria o mailer e os templates de exemplo.
 

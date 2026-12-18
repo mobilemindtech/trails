@@ -6,10 +6,10 @@
 <div class="card text-dark text-start">
   <div class="card-header"><h5 class="mb-0">Edit __NAME__ {{item.id}}</h5></div>
   <div class="card-body">
-    <form action="{{base}}/{{item.id}}" method="post">
+    <form action="{{prefix}}/{{item.id}}" method="post">
       <input type="hidden" name="_method" value="PUT">
       {% include form.html %}
-      <a href="{{base}}/{{item.id}}" class="btn btn-secondary">Cancel</a>
+      <a href="{{prefix}}/{{item.id}}" class="btn btn-secondary">Cancel</a>
       <button class="btn btn-primary">Save</button>
     </form>
   </div>

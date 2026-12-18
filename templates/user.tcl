@@ -5,6 +5,8 @@ namespace import ::trails::domain::ActiveRecord
 namespace eval ::domain {
 
   # The users of auth: ./app.tcl user add NAME -roles admin
+  # totp_step refuses a TOTP code used twice; session_version lets a logout
+  # (or ::trails::auth::revoke_sessions) end the sessions on the server
   oo::class create User {
     ActiveRecord {
       table_name app_user
@@ -15,6 +17,8 @@ namespace eval ::domain {
         roles       {{roles_ string}        {json roles str}}
         active      {{active_ bool}         {json active bool}}
         totp_secret {{totp_secret_ string}}
+        totp_step   {{totp_step_ int}}
+        session_version {{session_version_ int}}
       }
     }
   }

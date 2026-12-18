@@ -200,4 +200,51 @@ test booleans_stored_as_1_0 {true of JSON, on and off of forms: 1 and 0 in the d
   $::tcldb::ds select {select title_, done_ from note order by id_}
 } -result {{a 1} {b 1} {c 0} {d 0}}
 
+test action_default_get {an action without allowed-methods answers GET only} -body {
+  list [dict get [request GET /note/starred] status] [dict get [request POST /note/starred] status] \
+    [dict get [request GET /site/pages/saved] status]
+} -result {200 405 405}
+
+test roles_list_is_not_a_dict {roles {admin staff} needs one of them on every action} -body {
+  set c [::trails::controllers::instance ::controllers::NoteController]
+  set ns [info object namespace $c]
+  set old [set ${ns}::Cfg]
+  try {
+    dict set ${ns}::Cfg roles {admin staff}
+    set a [${ns}::my Trails_roles index]
+    dict set ${ns}::Cfg roles {admin, staff}
+    set b [${ns}::my Trails_roles save]
+    dict set ${ns}::Cfg roles {* admin index {}}
+    list $a $b [${ns}::my Trails_roles index] [${ns}::my Trails_roles save]
+  } finally {
+    set ${ns}::Cfg $old
+  }
+} -result {{admin staff} {admin staff} {} admin}
+
+test login_next_path {only paths of this site, without control characters} -body {
+  lmap v [list / /a /a?b=1 /x#y //evil.com "/\t/evil.com" "/\\evil" "/\x0b/x" http://x "" "/a b"] {
+    ::trails::auth::next_path $v
+  }
+} -result [list / /a /a?b=1 /x#y / / / / / / /]
+
+test scaffold_permit {the key never comes from a form; with permit, only those fields} -setup {
+  ::trails::testing::reset_database
+} -body {
+  set c [::trails::controllers::instance ::controllers::NoteController]
+  set ns [info object namespace $c]
+  set r1 [request POST /note -form {id 77 title a stars 3}]
+  set old [set ${ns}::Cfg]
+  try {
+    dict set ${ns}::Cfg permit {title}
+    set r2 [request POST /note -form {title b stars 5}]
+  } finally {
+    set ${ns}::Cfg $old
+  }
+  $::tcldb::ds select {select id_, title_, stars_ from note order by id_}
+} -result {{1 a 3} {2 b {}}}
+
+test testing_query_values_with_equals {} -body {
+  body [request GET {/secure/me?user=a=b&x}]
+} -result {a=b}
+
 cleanupTests

@@ -34,6 +34,8 @@ trails::on stop {
 - Pode haver vários de cada evento.
 - Um erro em `boot` ou `start` impede a aplicação de subir; um erro em `stop`
   vai para o log, e os outros scripts de `stop` rodam mesmo assim.
+- `stop` roda sempre que `boot` rodou: também quando `start` falha, e nos
+  comandos (`user`, `jobs`).
 
 ## Para que serve cada um
 
@@ -49,7 +51,7 @@ no `start`:
 ```tcl
 trails::on start {
   if {[info exists ::env(ADMIN_EMAIL)]
-      && [::domain::User find {username = :u} [dict create u $::env(ADMIN_EMAIL)]] eq ""} {
+      && ![::domain::User exists {lower(username) = lower(:u)} [dict create u $::env(ADMIN_EMAIL)]]} {
     [::trails::auth::create_user $::env(ADMIN_EMAIL) $::env(ADMIN_PASSWORD) admin] destroy
   }
 }

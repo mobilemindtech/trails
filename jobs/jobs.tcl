@@ -8,11 +8,11 @@ package require Thread
 #
 #   namespace eval ::jobs {
 #     oo::class create SendReceipt {
-#       Job { queue mail retries 5 inject {OrderService} }
+#       ::trails::jobs::Job { queue mail retries 5 inject {OrderService} }
 #       method perform {order_id} { ... }
 #     }
 #     oo::class create CleanCarts {
-#       Job { every 3600 }                  ;# every hour
+#       ::trails::jobs::Job { every 3600 }  ;# every hour
 #       method perform {} { ... }
 #     }
 #   }
@@ -28,10 +28,13 @@ package require Thread
 #   workers: 1         # threads of mode thread
 #   poll: 1            # seconds between looks at the table when it is idle
 #   keep_done: false   # keep the rows of the jobs done
+#   timeout: 600       # seconds: a job running longer is taken as dead (its
+#                      # worker died) and is run again; keep jobs shorter
 #
 # A job that fails is tried again after 15 s, 60 s, 135 s... (attempts² ×
-# 15 s), up to retries times (default 3), then it is failed. The arguments
-# are values: pass ids, not objects.
+# 15 s); retries is the number of attempts in all (default 3), after which
+# it is failed. A job with every is then scheduled for its next period.
+# The arguments are values: pass ids, not objects.
 namespace eval ::trails::jobs {
 
   namespace import ::trails::configs::config
@@ -46,13 +49,14 @@ namespace eval ::trails::jobs {
 
   proc Job {{cfg {}}} {
     variable Configs
-    uplevel 1 {superclass ::trails::jobs::AppJob}
-    dict set Configs [uplevel 1 self] $cfg
+    set cls [uplevel 1 self]
+    ::trails::di::declare_kind $cls ::trails::jobs::AppJob
+    dict set Configs $cls $cfg
   }
 
   proc config_of {cls} {
     variable Configs
-    dict getdef $Configs $cls {}
+    ::trails::di::merged_config $Configs $cls
   }
 
   catch {
@@ -128,19 +132,21 @@ namespace eval ::trails::jobs {
     set table_ready 1
   }
 
-  # Add a job. Options after the arguments of perform: -in SECONDS,
-  # -at EPOCH, -queue NAME. Returns its id (in mode inline, after running it)
+  # Add a job. Options at the end, after the arguments of perform: -in
+  # SECONDS, -at EPOCH, -queue NAME (an argument "-in" is safe before
+  # them). Returns its id; in mode inline it runs at once (-in and -at do
+  # not apply) and returns ""
   proc enqueue {name args} {
     set cls [resolve $name]
     set opts {}
-    set jargs {}
-    while {[llength $args]} {
-      set args [lassign $args a]
-      if {$a in {-in -at -queue} && [llength $args]} {
-        set args [lassign $args v]
-        dict set opts $a $v
-      } else {
-        lappend jargs $a
+    while {[llength $args] >= 2 && [lindex $args end-1] in {-in -at -queue}} {
+      dict set opts [lindex $args end-1] [lindex $args end]
+      set args [lrange $args 0 end-2]
+    }
+    set jargs $args
+    foreach k {-in -at} {
+      if {[dict exists $opts $k] && ![string is integer -strict [dict get $opts $k]]} {
+        return -code error -errorcode {TRAILS JOB} "enqueue: $k needs whole seconds"
       }
     }
     set now [clock seconds]
@@ -194,53 +200,84 @@ namespace eval ::trails::jobs {
       }
       lassign [$ds select_one {select job_, args_, attempts_, max_attempts_ from trails_jobs where id_ = :id} [dict create id $id]] \
         cls jargs attempts max
-      Run $ds $id $cls $jargs $attempts $max
+      Run $ds $id $cls $jargs $attempts $max $worker
       return 1
     }
     return 0
   }
 
-  proc Run {ds id cls jargs attempts max} {
+  # Run a job taken by worker, and record how it went. Each change of the
+  # row is for the worker that holds it: a job taken as dead (timeout) and
+  # taken by another worker is not changed by this one
+  proc Run {ds id cls jargs attempts max {worker ""}} {
     variable log
-    set now [clock seconds]
+    set mine [dict create id $id w $worker]
+    set every ""
+    catch {set every [dict getdef [config_of [resolve $cls]] every ""]}
     if {[catch {perform [resolve $cls] $jargs} err opts]} {
+      set now [clock seconds]
       set info [dict get $opts -errorinfo]
       if {$attempts < $max} {
         set at [expr {$now + $attempts * $attempts * 15}]
         ${log}::warn "job $id $cls failed (attempt $attempts of $max), again at [clock format $at -format %T]: $err"
-        $ds exec {update trails_jobs set status_ = 'pending', run_at_ = :at, last_error_ = :e, locked_by_ = NULL, updated_at_ = :now where id_ = :id} \
-          [dict create at $at e $info now $now id $id]
+        $ds exec {update trails_jobs set status_ = 'pending', run_at_ = :at, last_error_ = :e, locked_by_ = NULL, updated_at_ = :now
+                  where id_ = :id and locked_by_ = :w} [dict merge $mine [dict create at $at e $info now $now]]
+      } elseif {$every ne ""} {
+        # a periodic job goes on: the next period, with the error kept
+        ${log}::error "job $id $cls failed $attempts times, next run in $every s: $info"
+        $ds exec {update trails_jobs set status_ = 'pending', run_at_ = :at, attempts_ = 0, last_error_ = :e, locked_by_ = NULL, updated_at_ = :now
+                  where id_ = :id and locked_by_ = :w} [dict merge $mine [dict create at [expr {$now + $every}] e $info now $now]]
       } else {
         ${log}::error "job $id $cls failed: $info"
-        $ds exec {update trails_jobs set status_ = 'failed', last_error_ = :e, locked_by_ = NULL, updated_at_ = :now where id_ = :id} \
-          [dict create e $info now $now id $id]
+        $ds exec {update trails_jobs set status_ = 'failed', last_error_ = :e, locked_by_ = NULL, updated_at_ = :now
+                  where id_ = :id and locked_by_ = :w} [dict merge $mine [dict create e $info now $now]]
       }
       return
     }
-    set every [dict getdef [config_of [resolve $cls]] every ""]
+    set now [clock seconds]
     if {$every ne ""} {
-      $ds exec {update trails_jobs set status_ = 'pending', run_at_ = :at, attempts_ = 0, last_error_ = NULL, locked_by_ = NULL, updated_at_ = :now where id_ = :id} \
-        [dict create at [expr {$now + $every}] now $now id $id]
+      $ds exec {update trails_jobs set status_ = 'pending', run_at_ = :at, attempts_ = 0, last_error_ = NULL, locked_by_ = NULL, updated_at_ = :now
+                where id_ = :id and locked_by_ = :w} [dict merge $mine [dict create at [expr {$now + $every}] now $now]]
     } elseif {[string is true -strict [config getdef jobs keep_done false]]} {
-      $ds exec {update trails_jobs set status_ = 'done', locked_by_ = NULL, updated_at_ = :now where id_ = :id} [dict create now $now id $id]
+      $ds exec {update trails_jobs set status_ = 'done', locked_by_ = NULL, updated_at_ = :now where id_ = :id and locked_by_ = :w} \
+        [dict merge $mine [dict create now $now]]
     } else {
-      $ds exec {delete from trails_jobs where id_ = :id} [dict create id $id]
+      $ds exec {delete from trails_jobs where id_ = :id and locked_by_ = :w} $mine
     }
   }
 
-  # The jobs with every: one row each, pending or running. Running rows
-  # older than 10 minutes (a worker that died) go back to pending
+  # Running rows not changed for jobs.timeout seconds (their worker died)
+  # go back to pending. Returns how many
+  proc reclaim {} {
+    set now [clock seconds]
+    [ds] exec {update trails_jobs set status_ = 'pending', locked_by_ = NULL, updated_at_ = :now
+               where status_ = 'running' and updated_at_ < :old} \
+      [dict create now $now old [expr {$now - [config getdef jobs timeout 600]}]]
+  }
+
+  # The jobs with every: one row each, pending or running (failed rows of
+  # before go back to pending too). Dead running rows are reclaimed
   proc prepare {} {
     ensure_table
     set ds [ds]
-    set now [clock seconds]
-    $ds exec {update trails_jobs set status_ = 'pending', locked_by_ = NULL, updated_at_ = :now
-              where status_ = 'running' and updated_at_ < :old} [dict create now $now old [expr {$now - 600}]]
+    reclaim
     foreach cls [classes] {
       set every [dict getdef [config_of $cls] every ""]
       if {$every eq ""} { continue }
-      if {[$ds select_one {select count(*) from trails_jobs where job_ = :j and status_ in ('pending', 'running')} [dict create j $cls]] == 0} {
-        enqueue $cls
+      # in a transaction: two processes that start together (the server
+      # and ./app.tcl jobs) do not both add one
+      $ds with_transaction {
+        set ids [lmap r [$ds select {select id_ from trails_jobs where job_ = :j and status_ in ('pending', 'running', 'failed')
+                                      order by id_} [dict create j $cls]] { lindex $r 0 }]
+        if {![llength $ids]} {
+          enqueue $cls
+        } else {
+          $ds exec {update trails_jobs set status_ = 'pending', attempts_ = 0 where id_ = :id and status_ = 'failed'} \
+            [dict create id [lindex $ids 0]]
+          foreach extra [lrange $ids 1 end] {
+            $ds exec {delete from trails_jobs where id_ = :id and status_ <> 'running'} [dict create id $extra]
+          }
+        }
       }
     }
   }
@@ -252,7 +289,13 @@ namespace eval ::trails::jobs {
     set poll [expr {int([config getdef jobs poll 1] * 1000)}]
     set worker "[info hostname]:[pid]:[thread::id]"
     ${log}::info "jobs worker $worker"
+    set next_reclaim 0
     while {![Stopping]} {
+      # dead rows of a worker that died while this one runs
+      if {[clock seconds] >= $next_reclaim} {
+        catch {reclaim}
+        set next_reclaim [expr {[clock seconds] + 60}]
+      }
       if {[catch {work_once $worker $queues} found]} {
         ${log}::error "jobs: $::errorInfo"
         set found 0

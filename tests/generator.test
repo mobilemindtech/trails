@@ -66,5 +66,25 @@ test generate_bad_type {} -body {
   ::trails::template::generator::generate domain X a:blob
 } -returnCodes error -match glob -result {unknown type blob*}
 
+test generate_controller_permit {the scaffold takes the fields of the model only} -body {
+  in_gdir {
+    ::trails::template::generator::generate controller Pet name:string age:int -driver sqlite3
+    set fd [open app/controllers/PetController.tcl]
+    set text [read $fd]
+    close $fd
+    regexp {permit \{name age\}} $text
+  }
+} -result 1
+
+test generate_postgres_timestamp {} -body {
+  in_gdir {
+    ::trails::template::generator::generate migration Ev at:datetime -driver postgres
+    set fd [open [lindex [glob app/migrations/*_create_ev.sql] 0]]
+    set text [read $fd]
+    close $fd
+    regexp {at_ timestamp} $text
+  }
+} -result 1
+
 removeDirectory generated
 cleanupTests

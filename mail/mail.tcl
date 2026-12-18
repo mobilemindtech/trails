@@ -23,7 +23,7 @@ package require smtp
 #
 #   namespace eval ::mailers {
 #     oo::class create OrderMailer {
-#       Mailer { from "Shop <shop@example.com>" }
+#       ::trails::mail::Mailer { from "Shop <shop@example.com>" }
 #       method confirmation {order_id} {
 #         my mail -to $email -subject "Order $order_id" -view confirmation -model {...}
 #       }
@@ -81,13 +81,29 @@ namespace eval ::trails::mail {
     if {[dict get $m from] eq ""} {
       return -code error -errorcode {TRAILS MAIL} "a message needs -from (or mail.from)"
     }
-    foreach a [concat [dict get $m to] [dict get $m cc] [dict get $m bcc] [list [dict get $m from]]] {
-      if {[regexp {[\r\n]} $a]} {
-        return -code error -errorcode {TRAILS MAIL} "invalid address"
+    foreach k {to cc bcc} {
+      if {![string is list [dict get $m $k]]} {
+        return -code error -errorcode {TRAILS MAIL} "invalid -$k: a list of addresses"
       }
+    }
+    foreach a [concat [dict get $m to] [dict get $m cc] [dict get $m bcc] [list [dict get $m from]]] {
+      if {[addr_spec $a] eq ""} {
+        return -code error -errorcode {TRAILS MAIL} "invalid address: $a"
+      }
+    }
+    if {[dict get $m reply-to] ne "" && [addr_spec [dict get $m reply-to]] eq ""} {
+      return -code error -errorcode {TRAILS MAIL} "invalid -reply-to"
     }
     if {[regexp {[\r\n]} [dict get $m subject]]} {
       return -code error -errorcode {TRAILS MAIL} "invalid subject"
+    }
+    if {![string is list [dict get $m headers]] || [llength [dict get $m headers]] % 2} {
+      return -code error -errorcode {TRAILS MAIL} "invalid -headers: names and values"
+    }
+    foreach {k v} [dict get $m headers] {
+      if {![regexp {^[A-Za-z0-9-]+$} $k] || [regexp {[\r\n]} $v]} {
+        return -code error -errorcode {TRAILS MAIL} "invalid header $k"
+      }
     }
     deliver $m
     return $m
@@ -168,13 +184,43 @@ namespace eval ::trails::mail {
     return $s
   }
 
+  # The address of "a@b.c" or "Name <a@b.c>", or "" when it is not one
+  # address: one @, no spaces, commas, semicolons, quotes, braces or
+  # line breaks (that would add recipients or headers)
+  proc addr_spec {a} {
+    if {[regexp {[\r\n]} $a]} { return "" }
+    if {[regexp {^([^<>\r\n]*)<([^<>]+)>$} $a -> name spec]} {
+      if {[regexp {[,;"{}]} $name]} { return "" }
+    } else {
+      set spec $a
+    }
+    if {[regexp {^[^@\s<>,;"{}\[\]\\]+@[^@\s<>,;"{}\[\]\\]+\.[^@\s<>,;"{}\[\]\\]+$} $spec]} {
+      return $spec
+    }
+    return ""
+  }
+
+  # Undo the HTML escaping of a template rendered as plain text
+  proc unescape {s} {
+    string map {&lt; < &gt; > &quot; \" &#39; ' &#8217; \u2019 &amp; &} $s
+  }
+
+  # The headers of a message, {name value ...}: the same for smtp and file
+  proc headers_of {m} {
+    set h [list From [dict get $m from] To [join [dict get $m to] {, }]]
+    if {[llength [dict get $m cc]]} { lappend h Cc [join [dict get $m cc] {, }] }
+    if {[dict get $m reply-to] ne ""} { lappend h Reply-To [dict get $m reply-to] }
+    lappend h Subject [encode_header [dict get $m subject]] \
+      Date [clock format [clock seconds] -format {%a, %d %b %Y %H:%M:%S %z}]
+    lappend h {*}[dict get $m headers]
+    return $h
+  }
+
   # The headers of a message (for the transport file)
   proc headers_text {m} {
-    set h "From: [dict get $m from]\r\nTo: [join [dict get $m to] {, }]\r\n"
-    if {[llength [dict get $m cc]]} { append h "Cc: [join [dict get $m cc] {, }]\r\n" }
-    append h "Subject: [encode_header [dict get $m subject]]\r\n"
-    append h "Date: [clock format [clock seconds] -format {%a, %d %b %Y %H:%M:%S %z}]\r\n"
-    return $h
+    set out ""
+    foreach {k v} [headers_of $m] { append out "$k: $v\r\n" }
+    return $out
   }
 
   proc smtp_send {m} {
@@ -183,20 +229,11 @@ namespace eval ::trails::mail {
     set port [dict getdef $cfg port 25]
     set user [dict getdef $cfg user ""]
     set tls [dict getdef $cfg tls [expr {$user ne "" ? "starttls" : "none"}]]
+    set rcpts [lmap a [concat [dict get $m to] [dict get $m cc] [dict get $m bcc]] { addr_spec $a }]
     set opts [list -servers [list $host] -ports [list $port] \
-                -recipients [join [concat [dict get $m to] [dict get $m cc] [dict get $m bcc]] ,] \
-                -originator [dict get $m from] \
-                -header [list From [dict get $m from]] \
-                -header [list To [join [dict get $m to] {, }]] \
-                -header [list Subject [encode_header [dict get $m subject]]] \
-                -header [list Date [clock format [clock seconds] -format {%a, %d %b %Y %H:%M:%S %z}]]]
-    if {[llength [dict get $m cc]]} {
-      lappend opts -header [list Cc [join [dict get $m cc] {, }]]
-    }
-    if {[dict get $m reply-to] ne ""} {
-      lappend opts -header [list Reply-To [dict get $m reply-to]]
-    }
-    foreach {k v} [dict get $m headers] {
+                -recipients [join $rcpts ,] \
+                -originator [addr_spec [dict get $m from]]]
+    foreach {k v} [headers_of $m] {
       lappend opts -header [list $k $v]
     }
     if {$user ne ""} {
@@ -228,24 +265,14 @@ namespace eval ::trails::mail {
 
   proc Mailer {{cfg {}}} {
     variable Configs
-    uplevel 1 {superclass ::trails::mail::AppMailer}
-    dict set Configs [uplevel 1 self] $cfg
+    set cls [uplevel 1 self]
+    ::trails::di::declare_kind $cls ::trails::mail::AppMailer
+    dict set Configs $cls $cfg
   }
 
   proc config_of {cls} {
     variable Configs
-    set cfg {}
-    set inject {}
-    foreach c [lreverse [concat [list $cls] [info class superclasses $cls]]] {
-      if {[dict exists $Configs $c]} {
-        set cfg [dict merge $cfg [dict get $Configs $c]]
-        lappend inject {*}[dict getdef [dict get $Configs $c] inject {}]
-      }
-    }
-    if {[llength $inject]} {
-      dict set cfg inject [lsort -unique $inject]
-    }
-    return $cfg
+    ::trails::di::merged_config $Configs $cls
   }
 
   # Send by a job: the arguments must be values (ids), not objects
@@ -287,7 +314,8 @@ namespace eval ::trails::mail {
           dict set opts -html [::trails::views::render_file $html $model]
         }
         if {$text ne "" && ![dict exists $opts -text]} {
-          dict set opts -text [::trails::views::render_file $text $model]
+          # the templates escape for HTML: plain text wants the characters
+          dict set opts -text [::trails::mail::unescape [::trails::views::render_file $text $model]]
         }
       }
       ::trails::mail::send {*}$opts

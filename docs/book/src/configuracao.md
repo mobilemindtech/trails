@@ -48,6 +48,7 @@ mail:
 
 jobs:
   workers: 1
+  timeout: 600
 
 datasource:
   migrations: ./app/migrations

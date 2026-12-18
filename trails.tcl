@@ -292,10 +292,13 @@ namespace eval ::trails::app {
       ::trails::dev::watch_parent
       # before any thread: they inherit the blocked signals
       ::trails::lifecycle::watch_signals {::tfast::tfast stop}
-      ::trails::lifecycle::run start
-      ::trails::jobs::start_threads $app
     }
+    # stop runs even when start, or the jobs threads, failed (boot ran)
     try {
+      if {$main} {
+        ::trails::lifecycle::run start
+        ::trails::jobs::start_threads $app
+      }
       ::tfast::tfast serve \
         -host [config getdef web server hostname localhost] \
         -port [config getdef web server port 3000] \
@@ -317,7 +320,7 @@ Usage: ./app.tcl <command> [-config FILE]
 
   dev ?-no-reload?        run the server in dev mode, restarting it when a file changes
   prod                    run the server in prod mode
-  serve ?dev|test|prod?   run the server
+  serve <dev|test|prod>   run the server (or TRAILS_ENV)
   migrate ?dev|test|prod? apply the migrations of app/migrations
   routes ?dev|test|prod?  print the routes
   test ?-file GLOB? ?tcltest options?   run the tests (environment test)
@@ -360,7 +363,13 @@ proc ::trails::run_app {} {
       ::trails::app::serve
     }
     serve {
-      if {$env ne ""} { ::trails::configs::setenv $env }
+      if {$env ne ""} {
+        ::trails::configs::setenv $env
+      } elseif {![info exists ::env(TRAILS_ENV)] && ![info exists ::env(ENV)]} {
+        # not dev by chance on a server: dev shows errors and takes dev secrets
+        puts stderr "::> serve needs the environment: ./app.tcl serve dev|prod, or TRAILS_ENV"
+        exit 2
+      }
       ::trails::app::boot -config $config_file
       ::trails::app::serve
     }
@@ -391,14 +400,16 @@ proc ::trails::run_app {} {
     user - jobs {
       if {$env ne "" && $env in {dev test prod}} { ::trails::configs::setenv $env; set rest [lrange $rest 1 end] }
       ::trails::app::boot -config $config_file -migrate 0 -quiet 1 -http 0
-      if {[catch {
+      set failed [catch {
         if {$cmd eq "user"} {
           ::trails::auth::cli {*}$rest
         } else {
           ::trails::jobs::cli {*}$rest
-          ::trails::lifecycle::run stop
         }
-      } err]} {
+      } err]
+      # boot ran: stop too, whatever happened
+      ::trails::lifecycle::run stop
+      if {$failed} {
         puts "::> $err"
         exit 1
       }
@@ -406,8 +417,11 @@ proc ::trails::run_app {} {
     jobs-thread {
       # a worker thread of the jobs, started by the server
       ::trails::app::boot -config $config_file -migrate 0 -quiet 1 -http 0
-      ::trails::jobs::run_loop
-      ::trails::lifecycle::run stop
+      try {
+        ::trails::jobs::run_loop
+      } finally {
+        ::trails::lifecycle::run stop
+      }
     }
     generate {
       if {[catch {config init $config_file}]} {

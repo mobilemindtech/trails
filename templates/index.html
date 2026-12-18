@@ -6,7 +6,7 @@
 <div class="card text-dark text-start">
   <div class="card-header d-flex justify-content-between align-items-center">
     <h5 class="mb-0">__NAME__</h5>
-    <a href="{{base}}/create" class="btn btn-sm btn-primary">New <i class="fa fa-plus"></i></a>
+    <a href="{{prefix}}/create" class="btn btn-sm btn-primary">New <i class="fa fa-plus"></i></a>
   </div>
   <div class="card-body">
     <table class="table table-sm align-middle">
@@ -23,8 +23,8 @@ __HEADERS__
           <td>{{it.id}}</td>
 __CELLS__
           <td class="text-end">
-            <a href="{{base}}/{{it.id}}" class="btn btn-sm btn-outline-secondary"><i class="fa fa-eye"></i></a>
-            <a href="{{base}}/{{it.id}}/edit" class="btn btn-sm btn-outline-primary"><i class="fa fa-pencil"></i></a>
+            <a href="{{prefix}}/{{it.id}}" class="btn btn-sm btn-outline-secondary"><i class="fa fa-eye"></i></a>
+            <a href="{{prefix}}/{{it.id}}/edit" class="btn btn-sm btn-outline-primary"><i class="fa fa-pencil"></i></a>
           </td>
         </tr>
 {% endfor %}

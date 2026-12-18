@@ -81,8 +81,8 @@ test admin_only {} -body {
 
 ## Banco
 
-`reset_database ?tabela ...?` apaga as linhas das tabelas dos models (ou só
-das tabelas dadas), sem tocar nas migrations. Use no `-setup` dos testes que
+`reset_database ?tabela ...?` apaga as linhas das tabelas dos models e dos
+jobs (ou só das tabelas dadas), sem tocar nas migrations. Use no `-setup` dos testes que
 gravam.
 
 Services e models podem ser testados direto:

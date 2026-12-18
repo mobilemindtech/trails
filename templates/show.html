@@ -14,8 +14,8 @@ __ROWS__
   </div>
   <div class="card-footer d-flex gap-2">
     <a href="{{base}}" class="btn btn-sm btn-secondary">Back</a>
-    <a href="{{base}}/{{item.id}}/edit" class="btn btn-sm btn-primary">Edit</a>
-    <form action="{{base}}/{{item.id}}" method="post" class="ms-auto">
+    <a href="{{prefix}}/{{item.id}}/edit" class="btn btn-sm btn-primary">Edit</a>
+    <form action="{{prefix}}/{{item.id}}" method="post" class="ms-auto">
       <input type="hidden" name="_method" value="DELETE">
       <button class="btn btn-sm btn-danger">Delete</button>
     </form>

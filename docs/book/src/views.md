@@ -1,7 +1,9 @@
 # Views e templates
 
-Os templates ficam em `app/views` (ou em `web.template.views`) e são lidos a
-cada requisição: mudar um template não exige reiniciar.
+Os templates ficam em `app/views` (ou em `web.template.views`). Cada um é
+compilado uma vez para uma proc do Tcl e guardado; é compilado de novo
+quando ele, ou um template que ele estende ou inclui, muda de data. Mudar um
+template não exige reiniciar, e renderizar custa uma fração de milissegundo.
 
 ```
 app/views/

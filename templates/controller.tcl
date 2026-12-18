@@ -7,6 +7,8 @@ namespace eval ::controllers {
   oo::class create __NAME__Controller {
     Controller {
       scaffold true
+      # the fields a form (or JSON) may set
+      permit {__PERMIT__}
     }
 
     # Actions: public methods that take the request, at /__VAR__/<action>

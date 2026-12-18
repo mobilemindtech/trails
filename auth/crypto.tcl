@@ -153,7 +153,7 @@ namespace eval ::trails::auth::password {
 # HMAC-SHA1, the secret in base32
 namespace eval ::trails::auth::totp {
 
-  namespace export secret code verify uri
+  namespace export secret code verify step_of uri
 
   # A new secret: 20 random bytes in base32
   proc secret {} {
@@ -179,18 +179,26 @@ namespace eval ::trails::auth::totp {
 
   # Is the code right now, or window steps before or after?
   proc verify {secret code {window 1} {time ""}} {
+    expr {[step_of $secret $code $window $time] ne ""}
+  }
+
+  # The step (time / 30) of the code, or "" when it is not right now or
+  # window steps before or after. Keeping the last step used refuses a
+  # code used twice
+  proc step_of {secret code {window 1} {time ""}} {
     set code [string map {" " ""} $code]
     if {![regexp {^[0-9]{6}$} $code] || $secret eq ""} {
-      return 0
+      return ""
     }
     if {$time eq ""} { set time [clock seconds] }
-    set ok 0
+    set found ""
     for {set i -$window} {$i <= $window} {incr i} {
-      if {[::trails::auth::crypto::equal [code $secret [expr {$time + 30 * $i}]] $code]} {
-        set ok 1
+      set t [expr {$time + 30 * $i}]
+      if {[::trails::auth::crypto::equal [code $secret $t] $code]} {
+        set found [expr {$t / 30}]
       }
     }
-    return $ok
+    return $found
   }
 
   # otpauth:// URI for the QR code of the authenticator apps

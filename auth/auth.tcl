@@ -62,8 +62,9 @@ namespace eval ::trails::auth {
 
   # ---- users
 
+  # usernames (often e-mails) are the same in any case
   proc find_user {username} {
-    [model] find {username = :u} [dict create u $username]
+    [model] find {lower(username) = lower(:u)} [dict create u [string trim $username]]
   }
 
   proc get_user {id} {
@@ -100,7 +101,7 @@ namespace eval ::trails::auth {
       return {error inactive}
     }
     if {[has_field totp_secret] && [$user prop totp_secret] ne ""} {
-      if {![::trails::auth::totp::verify [$user prop totp_secret] $otp]} {
+      if {![use_totp $user $otp]} {
         $user destroy
         return {error otp}
       }
@@ -112,6 +113,22 @@ namespace eval ::trails::auth {
     list ok $user
   }
 
+  # Check a TOTP code of the user. With the field totp_step in the model,
+  # a code (a step) already used is refused, and the step is saved
+  proc use_totp {user otp} {
+    set step [::trails::auth::totp::step_of [$user prop totp_secret] $otp]
+    if {$step eq ""} { return 0 }
+    if {[has_field totp_step]} {
+      set last [$user prop totp_step]
+      if {[string is integer -strict $last] && $step <= $last} {
+        return 0
+      }
+      $user prop totp_step $step
+      $user save
+    }
+    return 1
+  }
+
   variable dummy ""
   proc Dummy {} {
     variable dummy
@@ -121,18 +138,44 @@ namespace eval ::trails::auth {
     return $dummy
   }
 
-  # ---- sessions: ID.EXPIRES.SIGNATURE, signed with the secret and a
-  # part of the user's password hash (a new password ends the sessions)
+  # ---- sessions: ID.EXPIRES.SIGNATURE, signed with the secret and the
+  # state of the user: a part of the password hash, the TOTP secret and,
+  # when the model has it, session_version. A new password, turning the
+  # second factor on or off, or a new session_version (logout, revoke)
+  # ends the sessions
 
-  proc Sign {id expires pwhash} {
+  proc State {user} {
+    set state [string range [$user prop password] end-15 end]
+    if {[has_field totp_secret]} {
+      append state | [$user prop totp_secret]
+    }
+    if {[has_field session_version]} {
+      # empty in a new entity, 0 (the default) once read from the table
+      set v [$user prop session_version]
+      append state | [expr {[string is integer -strict $v] ? $v : 0}]
+    }
+    return $state
+  }
+
+  proc Sign {id expires state} {
     ::trails::auth::crypto::b64url [::trails::auth::crypto::hmac sha256 [secret] \
-      "$id.$expires.[string range $pwhash end-15 end]"]
+      "$id.$expires.$state"]
   }
 
   proc token {user} {
     set id [$user prop [::trails::domain::key [model]]]
     set expires [expr {[clock seconds] + [cfg max_age 86400]}]
-    return "$id.$expires.[Sign $id $expires [$user prop password]]"
+    return "$id.$expires.[Sign $id $expires [State $user]]"
+  }
+
+  # End every session of the user (needs the field session_version)
+  proc revoke_sessions {user} {
+    if {![has_field session_version]} {
+      return -code error -errorcode {TRAILS AUTH} "revoke_sessions needs the field session_version in [model]"
+    }
+    set v [$user prop session_version]
+    $user prop session_version [expr {([string is integer -strict $v] ? $v : 0) + 1}]
+    $user save
   }
 
   # The user of a token, or ""
@@ -148,7 +191,7 @@ namespace eval ::trails::auth {
     if {$user eq ""} {
       return ""
     }
-    if {![::trails::auth::crypto::equal [Sign $id $expires [$user prop password]] $sig] || ![active? $user]} {
+    if {![::trails::auth::crypto::equal [Sign $id $expires [State $user]] $sig] || ![active? $user]} {
       $user destroy
       return ""
     }
@@ -292,8 +335,10 @@ namespace eval ::trails::auth {
   # ---- login and logout
 
   # A path of this site to go after the login, else the home
+  # (only printable ASCII: a tab or a backslash after the first / would
+  # make browsers go to another site)
   proc next_path {value} {
-    if {[regexp {^/[^/\\]} $value] || $value eq "/"} {
+    if {[regexp {^/(?![/\\])[\x21-\x7e]*$} $value]} {
       return $value
     }
     cfg home /
@@ -448,7 +493,19 @@ namespace eval ::trails::auth {
     $user save
   }
 
+  # With the field session_version, the logout ends the session on the
+  # server too (every session of the user): a copied token stops working
   proc logout_action {req} {
+    if {[has_field session_version]} {
+      set user [current_user $req]
+      if {$user ne ""} {
+        try {
+          revoke_sessions $user
+        } finally {
+          $user destroy
+        }
+      }
+    }
     if {[wants_html $req]} {
       set resp [::tfast::redirect [cfg after_logout [cfg login /login]] 303]
     } else {

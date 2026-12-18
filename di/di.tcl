@@ -45,10 +45,17 @@ namespace eval ::trails::di {
     set obj [$cls new]
     # registered before its own injections: cycles find it
     dict set instances $cls $obj
-    if {[info object isa typeof $obj ::trails::services::AppService]} {
-      inject $obj [dict getdef [::trails::services::config_of $cls] inject {}]
-    } elseif {[info object isa typeof $obj ::trails::mail::AppMailer]} {
-      inject $obj [dict getdef [::trails::mail::config_of $cls] inject {}]
+    try {
+      if {[info object isa typeof $obj ::trails::services::AppService]} {
+        inject $obj [dict getdef [::trails::services::config_of $cls] inject {}]
+      } elseif {[info object isa typeof $obj ::trails::mail::AppMailer]} {
+        inject $obj [dict getdef [::trails::mail::config_of $cls] inject {}]
+      }
+    } on error {err opts} {
+      # not kept half made: the next get tries again (and fails the same way)
+      dict unset instances $cls
+      catch {$obj destroy}
+      return -options $opts $err
     }
     return $obj
   }
@@ -92,6 +99,57 @@ namespace eval ::trails::di {
         oo::define $c variable -append $var
       }
     }
+  }
+
+  # ---- the kinds of classes: controllers, services, mailers, jobs
+
+  # Called in the body of a class by Controller, Service, Mailer and Job:
+  # the class gets the base of its kind, unless it already descends from
+  # it (a subclass of another service); a superclass of the application
+  # that does not is kept, with the base after it
+  proc declare_kind {cls base} {
+    foreach c [info class superclasses $cls] {
+      if {$c eq $base || [descends $c $base]} {
+        return
+      }
+    }
+    set supers [lsearch -all -inline -not -exact [info class superclasses $cls] ::oo::object]
+    oo::define $cls superclass {*}$supers $base
+  }
+
+  proc descends {cls base} {
+    set queue [list $cls]
+    set seen {}
+    while {[llength $queue]} {
+      set queue [lassign $queue c]
+      if {$c eq $base} { return 1 }
+      if {$c in $seen} { continue }
+      lappend seen $c
+      lappend queue {*}[info class superclasses $c]
+    }
+    return 0
+  }
+
+  # The config of a class from a dict class -> config: those of its
+  # superclasses (the farthest first), then its own. The lists of inject
+  # add up. Keys in own_only (abstract) are taken from the class alone
+  proc merged_config {configs cls {own_only {}}} {
+    set chain [lreverse [App_classes $cls]]
+    set cfg {}
+    set inject {}
+    foreach c $chain {
+      if {![dict exists $configs $c]} { continue }
+      set ccfg [dict get $configs $c]
+      if {$c ne $cls} {
+        foreach k $own_only { dict unset ccfg $k }
+      }
+      set cfg [dict merge $cfg $ccfg]
+      lappend inject {*}[dict getdef $ccfg inject {}]
+    }
+    if {[llength $inject]} {
+      dict set cfg inject [lsort -unique $inject]
+    }
+    return $cfg
   }
 
   # Forget the instances (tests)

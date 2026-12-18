@@ -39,8 +39,25 @@ test mailer_templates {html and text from views/mailers/noteMailer, test transpo
 
 test mail_checks {} -body {
   list [catch {::trails::mail::send -subject x -from a@b} e1] $e1 \
-    [catch {::trails::mail::send -to a@b -from a@b -subject "x\r\nBcc: y@z"} e2] $e2
+    [catch {::trails::mail::send -to a@b.c -from a@b.c -subject "x\r\nBcc: y@z"} e2] $e2
 } -result {1 {a message needs -to, -cc or -bcc} 1 {invalid subject}}
+
+test mail_addresses {one address per item: no commas, braces or line breaks} -body {
+  lmap to [list a@b.c,root@x.y "a b@c.d" x@y {Ana <ana@x.com>}] {
+    catch {::trails::mail::send -to [list $to] -from a@b.c -subject s -text t}
+  }
+} -result {1 1 1 0}
+
+test mail_headers_checked {reply-to and custom headers without line breaks} -body {
+  list [catch {::trails::mail::send -to a@b.c -from a@b.c -reply-to "x@y.z\nBcc: v@w.x" -subject s} e1] $e1 \
+    [catch {::trails::mail::send -to a@b.c -from a@b.c -headers [list X-A "1\r\nBcc: v@w.x"] -subject s} e2] $e2 \
+    [catch {::trails::mail::send -to a@b.c -from a@b.c -headers [list "X A" 1] -subject s} e3] $e3
+} -result {1 {invalid -reply-to} 1 {invalid header X-A} 1 {invalid header X A}}
+
+test mail_headers_same_for_file {} -body {
+  set h [::trails::mail::headers_text [dict create from a@b.c to {x@y.z} cc {} reply-to r@s.t subject s headers {X-Tag 1}]]
+  list [regexp {Reply-To: r@s.t\r\n} $h] [regexp {X-Tag: 1\r\n} $h]
+} -result {1 1}
 
 test mail_mime {the MIME text of a message with html, text and an attachment} -body {
   set tok [::trails::mail::build [dict create text "olá" html "<b>olá</b>" attachments {{a.txt text/plain abc}}]]
@@ -114,5 +131,101 @@ test load_files_out_of_order {a superclass defined in a file that comes later} -
   foreach c {::LoadA ::LoadB ::LoadC} { catch {$c destroy} }
   file delete -force $d
 } -result {::LoadB 1 {::Missing does not refer to an object}}
+
+test mail_text_unescaped {plain text templates are not HTML} -body {
+  ::trails::mail::unescape {a &lt;b&gt; &amp; &quot;c&quot; d&#39;s &amp;lt;}
+} -result {a <b> & "c" d's &lt;}
+
+test jobs_enqueue_options_at_the_end {an argument "-in" is data} -setup {
+  ::trails::configs::config set jobs mode thread
+} -body {
+  ::trails::jobs::enqueue Tally -in -queue q -in 60
+  set r [$::tcldb::ds select_one {select args_, queue_, run_at_ - created_at_ from trails_jobs}]
+  list $r [catch {::trails::jobs::enqueue Tally 1 -in soon} e] $e
+} -cleanup {
+  ::trails::configs::config set jobs mode inline
+  $::tcldb::ds exec {delete from trails_jobs}
+} -result {{-in q 60} 1 {enqueue: -in needs whole seconds}}
+
+test jobs_every_failed_goes_on {a periodic job that fails its attempts is scheduled for the next period} -setup {
+  ::trails::configs::config set jobs mode thread
+} -body {
+  ::trails::jobs::enqueue Flaky
+  run_jobs
+  lassign [$::tcldb::ds select_one {select status_, attempts_, run_at_ - :now, last_error_ from trails_jobs} [dict create now [clock seconds]]] st att in err
+  list $st $att [expr {$in >= 118 && $in <= 120}] [string match *flaky* $err]
+} -cleanup {
+  ::trails::configs::config set jobs mode inline
+  $::tcldb::ds exec {delete from trails_jobs}
+} -result {pending 0 1 1}
+
+test jobs_prepare_one_row {extra rows of a periodic job go; a failed one is pending again} -setup {
+  ::trails::configs::config set jobs mode thread
+} -body {
+  ::trails::jobs::enqueue Tick
+  ::trails::jobs::enqueue Tick
+  ::trails::jobs::enqueue Flaky
+  $::tcldb::ds exec {update trails_jobs set status_ = 'failed' where job_ = '::jobs::Flaky'}
+  ::trails::jobs::prepare
+  $::tcldb::ds select {select job_, status_ from trails_jobs where job_ in ('::jobs::Tick', '::jobs::Flaky') order by job_}
+} -cleanup {
+  ::trails::configs::config set jobs mode inline
+  $::tcldb::ds exec {delete from trails_jobs}
+} -result {{::jobs::Flaky pending} {::jobs::Tick pending}}
+
+test jobs_run_keeps_a_reclaimed_row {a worker does not change a row another worker took} -setup {
+  ::trails::configs::config set jobs mode thread
+} -body {
+  set id [::trails::jobs::enqueue Tally 5]
+  # worker A took it, died (for the table); worker B has it now
+  $::tcldb::ds exec {update trails_jobs set status_ = 'running', locked_by_ = 'B', attempts_ = 1 where id_ = :id} [dict create id $id]
+  set ::tally {}
+  ::trails::jobs::Run $::tcldb::ds $id ::jobs::Tally 5 1 2 A
+  $::tcldb::ds select_one {select status_, locked_by_ from trails_jobs where id_ = :id} [dict create id $id]
+} -cleanup {
+  ::trails::configs::config set jobs mode inline
+  $::tcldb::ds exec {delete from trails_jobs}
+} -result {running B}
+
+test kinds_keep_superclass_and_config {Job, Service and Mailer subclasses} -body {
+  list [info class superclasses ::jobs::TallyLater] [::trails::jobs::config_of ::jobs::TallyLater]
+} -result {::jobs::Tally {retries 2 inject NoteService queue later}}
+
+test service_inheritance {a subclass keeps its base (of the app or not) and adds up inject} -setup {
+  oo::class create ::PlainBase { method hi {} { return hi } }
+  oo::class create ::services::BaseX { ::trails::services::Service { inject {NoteService} } }
+  oo::class create ::services::SubX {
+    superclass ::services::BaseX
+    ::trails::services::Service { domain ::domain::Note inject {AuditService} }
+  }
+  oo::class create ::services::PlainX {
+    superclass ::PlainBase
+    ::trails::services::Service {}
+  }
+} -body {
+  list [info class superclasses ::services::SubX] [dict get [::trails::services::config_of ::services::SubX] inject] \
+    [info class superclasses ::services::PlainX] [[::services::PlainX new] hi]
+} -cleanup {
+  foreach c {::services::SubX ::services::BaseX ::services::PlainX ::PlainBase} { $c destroy }
+} -result {::services::BaseX {AuditService NoteService} {::PlainBase ::trails::services::AppService} hi}
+
+test invalid_in_transaction_rolls_back {} -setup {
+  reset_database
+  oo::class create ::services::TxX {
+    ::trails::services::Service { domain ::domain::Note }
+    method work {} {
+      my with_transaction {
+        [::domain::Note new title kept] save
+        ::trails::services::invalid {title no}
+      }
+      return "not reached"
+    }
+  }
+} -body {
+  set r [catch {[::services::TxX new] work} err opts]
+  list $r [lindex [dict get $opts -errorcode] 1] [::domain::Note count]
+} -cleanup {
+  ::services::TxX destroy
+} -result {1 VALIDATION 0}
 
 cleanupTests

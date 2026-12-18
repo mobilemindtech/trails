@@ -12,7 +12,7 @@ namespace eval ::jobs {
   oo::class create SendReceipt {
     ::trails::jobs::Job {
       queue mail            ;# padrão: default
-      retries 5             ;# padrão: 3
+      retries 5             ;# tentativas ao todo; padrão: 3
       inject {OrderService}
     }
     method perform {order_id} {
@@ -34,8 +34,9 @@ namespace eval ::jobs {
 ::trails::jobs::enqueue SendReceipt 42 -queue urgent   ;# noutra fila
 ```
 
-Os argumentos são valores guardados no banco: passe ids, não objetos. O job
-lê o que precisa quando roda.
+As opções vêm no fim, depois dos argumentos: um argumento que seja `-in` não é
+confundido com a opção. Os argumentos são valores guardados no banco: passe
+ids, não objetos. O job lê o que precisa quando roda.
 
 ## Periódicos
 
@@ -51,17 +52,21 @@ oo::class create CleanCarts {
 }
 ```
 
-Ao subir, existe sempre um agendamento de cada job periódico; depois de cada
-execução, o próximo é marcado para `every` segundos depois.
+Ao subir, existe sempre um agendamento de cada job periódico (e um só, mesmo
+com o servidor e `./app.tcl jobs` subindo juntos); depois de cada execução, o
+próximo é marcado para `every` segundos depois. Um job periódico que esgota as
+tentativas não para: fica para o próximo período, com o erro guardado.
 
 ## Falhas
 
 Um erro em `perform` agenda uma nova tentativa depois de 15 s, 60 s,
-135 s... (tentativas² × 15 s). Depois de `retries` tentativas, o job fica
-`failed`, com o último erro guardado.
+135 s... (tentativas² × 15 s). Depois de `retries` tentativas ao todo, o job
+fica `failed`, com o último erro guardado.
 
-Um job preso em `running` por mais de 10 minutos (o processo caiu no meio) volta
-para a fila quando o servidor sobe.
+Um job em `running` há mais de `jobs.timeout` segundos (padrão 600) é dado como
+morto (o processo caiu no meio) e volta para a fila; os workers conferem isso a
+cada minuto. Um job que demora mais que isso roda de novo: mantenha os jobs
+curtos, ou aumente o `timeout`. Cada worker só muda as linhas que ele pegou.
 
 ## Quem roda
 
@@ -71,6 +76,7 @@ jobs:
   workers: 1         # threads do modo thread
   poll: 1            # segundos entre olhadas na tabela quando não há jobs
   keep_done: false   # guarda as linhas dos jobs concluídos
+  timeout: 600       # segundos até um job em execução ser dado como morto
 ```
 
 | Modo | |

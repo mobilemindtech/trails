@@ -42,8 +42,9 @@ ws.send('olá')
 | `on_binary {sock bytes}` | uma mensagem binária |
 | `on_close {sock}` | |
 
-Os papéis do upgrade são os da ação `websocket` na opção `roles`. Os
-middlewares globais também rodam antes do upgrade.
+Os papéis do upgrade são os da ação `websocket` na opção `roles`. Antes do
+upgrade rodam também os middlewares globais e os filtros `enter` do
+controller (de uma base que exige o segundo fator, por exemplo).
 
 ## Enviar
 

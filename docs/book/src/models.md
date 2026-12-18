@@ -81,9 +81,10 @@ O corpo roda no escopo de quem chamou. Um erro desfaz tudo; uma transação
 dentro de outra se junta a ela. `with_new_transaction` abre outra conexão,
 independente da de fora.
 
-Dentro de uma transação, para interromper com um erro de validação, use
-`throw` (ou `error`), e não um `return`: um `return` sai do corpo sem erro, e a
-transação faz commit.
+Um erro desfaz a transação: `error`, `throw`, `::trails::services::invalid` ou
+`return -code error` vindo de uma proc chamada no corpo. Um `return` simples
+só sai do corpo, e a transação faz commit; o código depois do
+`with_transaction` continua.
 
 ## SQL direto
 

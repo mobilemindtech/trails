@@ -57,7 +57,7 @@ e mailers chegam por [injeção](injecao.md).
 ```
 ./app.tcl dev ?-no-reload?        servidor em dev; reinicia quando um arquivo muda
 ./app.tcl prod                    servidor em prod
-./app.tcl serve ?dev|test|prod?   servidor no ambiente
+./app.tcl serve <dev|test|prod>   servidor no ambiente (ou TRAILS_ENV)
 ./app.tcl migrate ?dev|test|prod? aplica as migrations pendentes
 ./app.tcl routes ?dev|test|prod?  lista as rotas
 ./app.tcl test ?-file GLOB? ?opções do tcltest?
@@ -73,7 +73,8 @@ Todos aceitam `-config ARQUIVO` no lugar de `app/conf/application.yaml`.
 ## Ambientes
 
 O ambiente é `dev`, `test` ou `prod`, de `TRAILS_ENV` (ou `ENV`); `dev` por
-padrão. Os comandos `dev`, `prod` e `test` escolhem o seu; `serve`, `migrate`,
+padrão. O `serve` não supõe dev: sem o ambiente no comando ou em
+`TRAILS_ENV`, ele recusa subir. Os comandos `dev`, `prod` e `test` escolhem o seu; `serve`, `migrate`,
 `routes`, `user` e `jobs` aceitam o ambiente como argumento.
 
 ```sh

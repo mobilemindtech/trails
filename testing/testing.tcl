@@ -45,12 +45,17 @@ namespace eval ::trails::testing {
     return $n
   }
 
-  # Delete the rows of the tables of the models (not the migrations')
+  # Delete the rows of the tables of the models (not the migrations'), and
+  # the jobs
   proc reset_database {args} {
     set tables $args
     if {![llength $tables]} {
       foreach cls [models] {
         lappend tables [[$cls domain] table]
+      }
+      # (the table exists once a job was kept)
+      if {![catch {$::tcldb::ds select {select 1 from trails_jobs where 1 = 0}}]} {
+        lappend tables trails_jobs
       }
     }
     foreach t $tables {
@@ -111,7 +116,15 @@ namespace eval ::trails::testing {
     set query {}
     if {[set i [string first ? $path]] >= 0} {
       foreach pair [split [string range $path [expr {$i + 1}] end] &] {
-        lassign [split $pair =] k v
+        # the value is what follows the first = (it can have others)
+        set eq [string first = $pair]
+        if {$eq < 0} {
+          set k $pair
+          set v ""
+        } else {
+          set k [string range $pair 0 [expr {$eq - 1}]]
+          set v [string range $pair [expr {$eq + 1}] end]
+        }
         dict set query [url_decode $k] [url_decode $v]
       }
       set path [string range $path 0 [expr {$i - 1}]]

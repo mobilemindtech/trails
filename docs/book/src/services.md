@@ -53,7 +53,8 @@ namespace eval ::services {
 ## Validação
 
 `::trails::services::invalid {campo mensagem ...}` levanta um erro com o
-código `TRAILS VALIDATION`. Os controllers de scaffold respondem 422 com os
+código `TRAILS VALIDATION` (também dentro de `with_transaction`, que é
+desfeita). Os controllers de scaffold respondem 422 com os
 erros (`errors` no template, ou no JSON). Num controller próprio:
 
 ```tcl
@@ -90,6 +91,23 @@ oo::class create OrderService {
 
 Como a instância é compartilhada entre requisições do worker, não guarde
 nela dados de uma requisição.
+
+## Herança
+
+Um service pode herdar de outro service, ou de uma classe comum da
+aplicação: a superclasse é mantida, e o `inject` se soma. O mesmo vale para
+jobs e mailers.
+
+```tcl
+oo::class create BaseService {
+  Service { inject {AuditService} }
+  method log {msg} { $auditService record $msg }
+}
+oo::class create OrderService {
+  superclass BaseService
+  Service { domain ::domain::Order inject {CartService} }   ;# auditService e cartService
+}
+```
 
 ## Services sem model
 

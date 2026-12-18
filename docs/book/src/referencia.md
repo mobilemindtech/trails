@@ -5,7 +5,7 @@
 ```
 ./app.tcl dev ?-no-reload?
 ./app.tcl prod
-./app.tcl serve ?dev|test|prod?
+./app.tcl serve <dev|test|prod>         # ou TRAILS_ENV
 ./app.tcl migrate ?dev|test|prod?
 ./app.tcl routes ?dev|test|prod?
 ./app.tcl test ?-file GLOB? ?opções do tcltest?
@@ -70,6 +70,7 @@ jobs:
   workers: 1
   poll: 1
   keep_done: false
+  timeout: 600
 
 datasource:
   migrations: ./app/migrations
@@ -93,7 +94,8 @@ datasource:
 ## Controller
 
 Opções: `scaffold`, `domain`, `service`, `route-path`, `route-prefix`,
-`allowed-methods`, `filters`, `roles`, `inject`, `abstract`, `websocket`.
+`allowed-methods` (padrão `get`), `filters`, `roles`, `inject`, `permit`,
+`abstract`, `websocket`.
 
 Métodos especiais: `enter {req}`, `leave {req resp}`, `recover {req err}`,
 `view_context {req}`, `on_open {sock info}`, `on_message {sock text}`,
@@ -140,7 +142,8 @@ Classe: `get`, `find`, `find_all`, `count`, `exists`, `insert_many`,
 -view V -model M`.
 
 `::trails::mail`: `send -to -cc -bcc -from -reply-to -subject -text -html
--headers -attachments`, `later Mailer método ?args?`, `deliveries`, `clear`.
+-headers -attachments`, `later Mailer método ?args?`, `addr_spec texto`,
+`deliveries`, `clear`.
 
 ## Job
 
@@ -163,10 +166,10 @@ perform {...}`.
 `::trails::auth`: `check req roles`, `current_user req`, `require_middleware
 roles`, `create_user u p ?roles? ?valores?`, `set_password user p`,
 `start_session resp user`, `end_session resp`, `token user`, `login_user u p
-?otp?`.
+?otp?`, `use_totp user código`, `revoke_sessions user`, `next_path valor`.
 
-`::trails::auth::totp`: `secret`, `code secret`, `verify secret code`, `uri
-secret conta emissor`. `::trails::auth::password`: `hash`, `verify`.
+`::trails::auth::totp`: `secret`, `code secret`, `verify secret code`,
+`step_of secret code`, `uri secret conta emissor`. `::trails::auth::password`: `hash`, `verify`.
 
 ## Testing
 

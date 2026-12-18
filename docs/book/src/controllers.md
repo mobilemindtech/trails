@@ -21,7 +21,17 @@ namespace eval ::controllers {
 
 ## Rotas das ações
 
-Cada ação responde em `/<path>/<ação>` e `/<path>/<ação>/:id`. O path é o
+Cada ação responde em `/<path>/<ação>` e `/<path>/<ação>/:id`, só a `GET` (e
+`HEAD`), a menos que `allowed-methods` diga outra coisa. Uma ação que muda
+dados deve pedir `POST`: um `GET` pode vir de qualquer site, com o cookie do
+usuário, e o `origin_check` só protege os outros métodos.
+
+```tcl
+Controller {
+  allowed-methods {add post remove post search get,post webhook any}
+}
+```
+ O path é o
 nome do controller sem `Controller`, com a inicial minúscula (`PostController`:
 `/post`; `BlogPostController`: `/blogPost`). O `IndexController` responde em
 `/`, e a sua ação `index` em `/` mesmo.
@@ -38,7 +48,8 @@ Controller {
   service ::services::PostService      ;# padrão: ::services::<Nome>Service, se existir
   route-path /posts                    ;# padrão: /post
   route-prefix /admin                  ;# /admin/posts/...
-  allowed-methods {hello get,post}     ;# métodos por ação (padrão: qualquer)
+  allowed-methods {hello get,post}     ;# métodos por ação (padrão: get; any para todos)
+  permit {title body published}        ;# campos que o scaffold aceita de um formulário
   filters {* {auth enter *} save {audit leave post}}
   roles {* admin index {}}             ;# veja Autenticação
   inject {CommentService {mail PostMailer}}
@@ -64,7 +75,13 @@ model:
 
 Uma ação com o mesmo nome substitui a padrão. A resposta é JSON quando o
 `Accept` pede JSON, ou quando o corpo é JSON. Erros de validação do service dão
-422, com os erros no template (`errors`) ou no JSON.
+422, com os erros no template (`errors`) ou no JSON. Um erro do banco vai para
+o log; o cliente vê só "could not save" (em dev, a mensagem).
+
+`save` e `update` nunca aceitam a chave vinda do formulário. Sem `permit`,
+aceitam os demais campos do model; com `permit`, só os listados. Um model
+com campos que o cliente não pode mudar (`roles`, `user_id`, `price`...)
+precisa de `permit`. O gerador já escreve o `permit` com os campos dados.
 
 ## Filtros
 
@@ -146,7 +163,9 @@ my not_found
 Também vale devolver um valor do tfast: `render ...`, `redirect ...`, ou uma
 lista `{status corpo content-type}`.
 
-Os templates recebem o model e mais `controller`, `action`, `base` e `env`.
+Os templates recebem o model e mais `controller`, `action`, `base` (o path,
+`/` no `IndexController`), `prefix` (o path sem a barra final, para montar
+`{{prefix}}/{{item.id}}`) e `env`.
 
 ### view_context
 

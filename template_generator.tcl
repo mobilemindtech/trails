@@ -144,7 +144,8 @@ namespace eval ::trails::template::generator {
     string map [concat [list \
       __NAME__ [dict get $m Name] \
       __VAR__ [dict get $m var] \
-      __TABLE__ [dict get $m table]] $extra] $text
+      __TABLE__ [dict get $m table] \
+      __PERMIT__ [dict keys [dict get $m fields]]] $extra] $text
   }
 
   # tests/helper.tcl and tests/all.tcl, when the application has none
@@ -208,6 +209,7 @@ namespace eval ::trails::template::generator {
     dict for {f t} [dict get $m fields] {
       set sql [type_info $t sql]
       if {$t eq "double" && [dict get $m driver] eq "mysql"} { set sql double }
+      if {$t eq "datetime" && [dict get $m driver] eq "postgres"} { set sql timestamp }
       lappend cols "  ${f}_ $sql"
     }
     write $m $file "-- [dict get $m Name]\ncreate table $table (\n[join $cols ,\n]\n);\n"
@@ -244,7 +246,9 @@ namespace eval ::trails::template::generator {
       "  password_ varchar(255) not null," \
       "  roles_ varchar(255)," \
       "  active_ $active," \
-      "  totp_secret_ varchar(64)" \
+      "  totp_secret_ varchar(64)," \
+      "  totp_step_ bigint," \
+      "  session_version_ integer not null default 0" \
       ");" \
       "create unique index app_user_username on app_user (username_);" ""] \n]
     puts "::> add to app/conf/application.yaml:\n\nauth:\n  enabled: true\n  secret: \${AUTH_SECRET}\n\n::> then: ./app.tcl migrate; ./app.tcl user add NAME -roles admin"

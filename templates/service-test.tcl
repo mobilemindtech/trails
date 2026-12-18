@@ -3,7 +3,8 @@ namespace import ::tcltest::*
 source [file join [file dirname [file normalize [info script]]] .. helper.tcl]
 
 set values __SAMPLE__
-set service [::services::__NAME__Service new]
+# the instance of the application, with its injections
+set service [::trails::di::get __NAME__Service]
 
 test __VAR___service_crud {} -setup {
   ::trails::testing::reset_database __TABLE__

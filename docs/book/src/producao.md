@@ -17,8 +17,11 @@
 
 ```sh
 ./app.tcl migrate prod
-./app.tcl prod
+./app.tcl prod                 # ou: ./app.tcl serve prod, ou TRAILS_ENV=prod ./app.tcl serve
 ```
+
+`./app.tcl serve` sem ambiente recusa subir, para não rodar em dev por
+descuido (com a pilha dos erros nas páginas e segredos de desenvolvimento).
 
 ### Lista de conferência
 
@@ -28,8 +31,12 @@
 - Senhas do banco e do SMTP em variáveis (`${DB_PASSWORD}`), nunca no YAML.
 - `web.server.workers` de acordo com os núcleos e o banco: cada worker abre
   até `pool_size` conexões.
-- Middlewares `security_headers` e `origin_check`; `rate_limit` nas rotas de
-  API.
+- Middlewares `security_headers` (com `nosniff`, e uma `csp`) e
+  `origin_check`; `rate_limit` nas rotas de API, no cadastro e nas que mudam o
+  segundo fator.
+- `permit` nos controllers de scaffold, e `allowed-methods` com `post` nas
+  ações que mudam dados.
+- Os campos `session_version` e `totp_step` no model de usuários.
 - `log.level: info` e `web.server.log` para o access log.
 
 ### Atrás de um proxy

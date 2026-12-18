@@ -11,10 +11,11 @@ package require tools
 #       domain ::domain::Person             ;# default: the service's, else ::domain::<Name>
 #       route-path /people                  ;# default: /person
 #       route-prefix /admin                 ;# default: none
-#       allowed-methods {hello get,post}    ;# action methods (default: any)
+#       allowed-methods {hello get,post}    ;# action methods (default: get; any for all)
 #       filters {* {auth enter *} save {audit leave post}}
 #       roles {* user delete admin index {}}   ;# or "admin,root" for every action
 #       inject {CartService {mail OrderMailer}}  ;# variables cartService and mail
+#       permit {name email age active}      ;# fields the scaffold takes from a form
 #     }
 #     method hello {req} { my render -text "hello, [req param $req name]" }
 #   }
@@ -66,15 +67,7 @@ namespace eval ::trails::controllers {
     }
     # a subclass of another controller keeps it (superclass before Controller)
     set cls [uplevel 1 self]
-    set inherits 0
-    foreach c [info class superclasses $cls] {
-      if {$c eq "::trails::controllers::AppController" || [::trails::controllers::descends $c]} {
-        set inherits 1
-      }
-    }
-    if {!$inherits} {
-      uplevel 1 {superclass ::trails::controllers::AppController}
-    }
+    ::trails::di::declare_kind $cls ::trails::controllers::AppController
     set cfg {}
     foreach {k v} $args {
       dict set cfg [string trimleft $k -] $v
@@ -83,42 +76,14 @@ namespace eval ::trails::controllers {
   }
 
   proc descends {cls} {
-    set queue [list $cls]
-    while {[llength $queue]} {
-      set queue [lassign $queue c]
-      if {$c eq "::trails::controllers::AppController"} { return 1 }
-      lappend queue {*}[info class superclasses $c]
-    }
-    return 0
+    ::trails::di::descends $cls ::trails::controllers::AppController
   }
 
+  # the configs of the superclasses, then the class's; inject adds up, and
+  # abstract is the class's alone
   proc config_of {cls} {
     variable CtrlConfigs
-    set cfg {}
-    # the configs of the superclasses, then the class's
-    # inject adds up: the services of the superclasses and the class's
-    set inject {}
-    foreach c [lreverse [concat [list $cls] [all_superclasses $cls]]] {
-      if {[dict exists $CtrlConfigs $c]} {
-        set cfg [dict merge $cfg [dict get $CtrlConfigs $c]]
-        lappend inject {*}[dict getdef [dict get $CtrlConfigs $c] inject {}]
-      }
-    }
-    if {[llength $inject]} {
-      dict set cfg inject [lsort -unique $inject]
-    }
-    return $cfg
-  }
-
-  proc all_superclasses {cls} {
-    set result {}
-    foreach s [info class superclasses $cls] {
-      if {$s in {::oo::object ::trails::controllers::AppController ::tools::props::Props}} {
-        continue
-      }
-      lappend result $s {*}[all_superclasses $s]
-    }
-    return $result
+    ::trails::di::merged_config $CtrlConfigs $cls {abstract}
   }
 
   # Every controller class: the subclasses of AppController, at any depth,
@@ -172,6 +137,9 @@ namespace eval ::trails::controllers {
           if {[llength [dict get $r roles]]} {
             lappend enter [::trails::auth::require_middleware [dict get $r roles]]
           }
+          # and the enter filters of the controller (a base that asks for
+          # the second factor, for example), as for its actions
+          lappend enter [list req "::trails::controllers::ws_enter [list $obj] \$req"]
           ::tfast::tfast websocket [dict get $r path] {*}$enter \
             [list {event sock data} "::trails::controllers::ws_event [list $obj] \$event \$sock \$data"]
           lappend all [dict merge $r [dict create controller $cls]]
@@ -185,6 +153,11 @@ namespace eval ::trails::controllers {
       }
     }
     return $all
+  }
+
+  # Before the upgrade: the enter filters of the controller
+  proc ws_enter {obj req} {
+    [info object namespace $obj]::my Trails_ws_enter $req
   }
 
   # Called by the websocket of a controller
@@ -213,7 +186,7 @@ namespace eval ::trails::controllers {
     # Cfg: the options of Controller. Name: Person. Folder: person (views).
     # Base: the path of the routes. Service: the service or "".
     # Action, Request: of the request being answered
-    variable Cfg Name Folder Base Service Action Request TrailsReady
+    variable Cfg Name Folder Base Service Action Request TrailsReady TrailsActions
 
     constructor {args} {
       next -permits-new
@@ -272,8 +245,27 @@ namespace eval ::trails::controllers {
 
     # ---- routes
 
+    method Trails_roles_dict {spec} {
+      if {[llength $spec] < 2 || [llength $spec] % 2} { return 0 }
+      set actions [dict keys [my Trails_actions]]
+      dict for {k v} $spec {
+        if {$k ne "*" && $k ne "websocket" && $k ni $actions && ![dict exists $::trails::controllers::ScaffoldRoutes $k]} {
+          return 0
+        }
+      }
+      return 1
+    }
+
     # The public methods that are actions, with the number of arguments
+    # (the methods of a class do not change after it is loaded: computed once)
     method Trails_actions {} {
+      if {[info exists TrailsActions]} {
+        return $TrailsActions
+      }
+      set TrailsActions [my Trails_compute_actions]
+    }
+
+    method Trails_compute_actions {} {
       set cls [info object class [self]]
       set base [info class methods ::trails::controllers::AppController -all]
       set actions {}
@@ -318,7 +310,10 @@ namespace eval ::trails::controllers {
 
       dict for {action nargs} $actions {
         if {[dict exists $::trails::controllers::ScaffoldRoutes $action]} { continue }
-        set methods [split [dict getdef $allowed $action any] ,]
+        # GET (and HEAD) unless the option allowed-methods says otherwise:
+        # an action that changes something must ask for POST, which
+        # origin_check guards (a GET can come from any site, with the cookie)
+        set methods [split [dict getdef $allowed $action get] ,]
         set roles [my Trails_roles $action]
         lappend routes [dict create action $action methods $methods path $Base/$action roles $roles]
         lappend routes [dict create action $action methods $methods path $Base/$action/:id roles $roles]
@@ -327,6 +322,23 @@ namespace eval ::trails::controllers {
     }
 
     # ---- dispatch
+
+    method Trails_ws_enter {req} {
+      set Action websocket
+      set Request $req
+      lassign [my Trails_filters websocket get] enter
+      foreach f $enter {
+        set result [my $f $req]
+        if {[::tfast::http::is_response $result]} {
+          return $result
+        }
+        if {![::tfast::http::is_request $result]} {
+          return -code error -errorcode {TRAILS FILTER} "enter filter $f must return the request or a response"
+        }
+        set req $result
+      }
+      return $req
+    }
 
     method Trails_dispatch {action req} {
       set Action $action
@@ -390,9 +402,13 @@ namespace eval ::trails::controllers {
     # The roles an action needs: the option roles is "admin,root" for every
     # action, or a dict {action roles ...} where * is every other action
     # and "" is none (public)
+    #
+    # A spec is a dict only when its keys are * or actions (or websocket):
+    # {admin staff} and {admin, staff} are lists of roles, not a dict that
+    # would leave every other action public
     method Trails_roles {action} {
       set spec [dict getdef $Cfg roles ""]
-      if {[llength $spec] <= 1} {
+      if {![my Trails_roles_dict $spec]} {
         return [::trails::auth::parse_roles $spec]
       }
       if {[dict exists $spec $action]} {
@@ -582,6 +598,7 @@ namespace eval ::trails::controllers {
                   controller $Folder \
                   action $Action \
                   base [expr {$Base eq "" ? "/" : $Base}] \
+                  prefix [string trimright $Base /] \
                   env [::trails::configs::getenv]]
       if {"view_context" in [info object methods [self] -all]} {
         set base [dict merge $base [my view_context $Request]]
@@ -746,20 +763,43 @@ namespace eval ::trails::controllers {
       }
     }
 
-    method Scaffold_save {req} {
+    # The values a form or JSON may set: the option permit (fields), else
+    # every field of the model but the key. A model with fields a client
+    # must not set (roles, user_id, price...) needs permit
+    method Scaffold_values {req} {
       set values [my input $req]
+      set key [::trails::domain::key [[my Scaffold_service] domain]]
+      dict unset values $key
+      if {[dict exists $Cfg permit]} {
+        set values [dict filter $values script {k v} { expr {$k in [dict get $Cfg permit]} }]
+      }
+      return $values
+    }
+
+    # An error of the database: the message in the log (and in dev), not
+    # to the client
+    method Scaffold_db_error {err} {
+      ${::trails::controllers::log}::error "[info object class [self]]: $err"
+      if {[::trails::configs::config is_dev]} {
+        return [dict create _ $err]
+      }
+      dict create _ "could not save"
+    }
+
+    method Scaffold_save {req} {
+      set values [my Scaffold_values $req]
       try {
         set item [[my Scaffold_service] create $values]
       } trap {TRAILS VALIDATION} {err opts} {
         return [my Scaffold_invalid $req create $values [lindex [dict get $opts -errorcode] 2]]
       } trap {TCLDB} {err} {
-        return [my Scaffold_invalid $req create $values [dict create _ $err]]
+        return [my Scaffold_invalid $req create $values [my Scaffold_db_error $err]]
       }
       try {
         set id [$item prop [::trails::domain::key [info object class $item]]]
         if {[my wants_json $req]} {
           set resp [my render -status 201 -json-entity $item]
-          return [::tfast::resp header $resp Location [my base]/$id]
+          return [::tfast::resp header $resp Location [string trimright [my base] /]/$id]
         }
         my redirect [string trimright [my base] /]/$id 303
       } finally {
@@ -769,7 +809,7 @@ namespace eval ::trails::controllers {
 
     method Scaffold_update {req} {
       set id [my Scaffold_id $req]
-      set values [my input $req]
+      set values [my Scaffold_values $req]
       try {
         set item [[my Scaffold_service] update $id $values]
       } trap {TRAILS VALIDATION} {err opts} {
@@ -777,7 +817,7 @@ namespace eval ::trails::controllers {
         return [my Scaffold_invalid $req edit $values [lindex [dict get $opts -errorcode] 2]]
       } trap {TCLDB} {err} {
         dict set values [::trails::domain::key [[my Scaffold_service] domain]] $id
-        return [my Scaffold_invalid $req edit $values [dict create _ $err]]
+        return [my Scaffold_invalid $req edit $values [my Scaffold_db_error $err]]
       }
       if {$item eq ""} {
         return [my not_found]

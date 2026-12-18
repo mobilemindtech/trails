@@ -17,7 +17,8 @@ auth:
 ```
 
 O model precisa dos campos `username`, `password`, `roles`, `active` e
-`totp_secret`, e pode ter outros (`name`, `created_at`...).
+`totp_secret`. `totp_step` e `session_version` são opcionais, e o gerador já os
+inclui (veja abaixo). Pode ter outros campos (`name`, `created_at`...).
 
 Com `auth.enabled`, todo request com uma sessão válida traz o usuário:
 
@@ -71,9 +72,18 @@ As tentativas de login são limitadas por `login_rate`.
 - Senhas: PBKDF2-HMAC-SHA256 com 600 mil iterações e salt aleatório (libcrypto
   do OpenSSL via FFI do tjit). Hashes antigos, com menos iterações, são
   refeitos no próximo login.
-- Sessão: `id.expira.assinatura`, com HMAC-SHA256 do `secret` e de parte do
-  hash da senha. Trocar a senha encerra as sessões; desativar o usuário
-  também.
+- Sessão: `id.expira.assinatura`, com HMAC-SHA256 do `secret` e do estado do
+  usuário: parte do hash da senha, o segredo TOTP e, se o model tiver o campo,
+  `session_version`. Trocar a senha, ligar ou desligar o segundo fator e
+  desativar o usuário encerram as sessões.
+- Com o campo `session_version` (inteiro, padrão 0), o logout encerra a sessão
+  também no servidor: um token copiado para de valer. Ele encerra todas as
+  sessões do usuário, em todos os aparelhos. `::trails::auth::revoke_sessions
+  user` faz o mesmo em código.
+- Usernames são comparados sem diferenciar maiúsculas: `Ana@X.com` e
+  `ana@x.com` são a mesma conta.
+- O `next` do login só aceita caminhos do próprio site (`/...`), sem
+  caracteres de controle: `//outro.site` ou `/\toutro.site` vão para `home`.
 
 ## Papéis
 
@@ -92,7 +102,9 @@ Controller {
 ```
 
 O dict dá os papéis por ação: `*` como chave são as demais ações; `*` como
-valor é qualquer usuário logado; `{}` é público.
+valor é qualquer usuário logado; `{}` é público. Um valor só é lido como dict
+quando todas as chaves são `*` ou ações do controller: `roles {admin staff}`
+e `roles {admin, staff}` são listas de papéis, exigidas em todas as ações.
 
 Nas rotas do YAML, `roles: admin` (veja [Rotas](rotas.md)); por caminho,
 `auth.rules`.
@@ -138,10 +150,14 @@ method signup {req} {
 | `end_session resp` | a resposta sem a sessão |
 | `token user` | um token para `Authorization: Bearer` |
 | `login_user username senha ?otp?` | `{ok USER}` ou `{error invalid\|inactive\|otp}` |
+| `use_totp user código` | confere o código e, com `totp_step`, recusa um código já usado |
+| `revoke_sessions user` | encerra todas as sessões (precisa de `session_version`) |
 
 ## Segundo fator (TOTP)
 
-Um usuário com `totp_secret` precisa do código de 6 dígitos no login.
+Um usuário com `totp_secret` precisa do código de 6 dígitos no login. Com o
+campo `totp_step` (inteiro) no model, um código já usado é recusado, mesmo
+dentro dos 30 segundos em que ainda vale.
 
 Pela linha de comando:
 
@@ -151,16 +167,20 @@ Pela linha de comando:
 ```
 
 Pelo site, como na loja de exemplo: a página mostra um segredo novo e o
-QR code da URI; o usuário confirma com um código do aplicativo, e só então o
-segredo é gravado.
+QR code da URI; o usuário confirma com a senha e um código do aplicativo, e só
+então o segredo é gravado. Como isso encerra as outras sessões, a resposta
+traz uma sessão nova (`start_session`). Peça a senha também para desligar, e
+ponha um `rate_limit` nessas rotas.
 
 ```tcl
 set secret [::trails::auth::totp::secret]
 set uri [::trails::auth::totp::uri $secret $username "Minha Loja"]
 ...
-if {[::trails::auth::totp::verify $secret [req form $req code]]} {
+if {[::trails::auth::password::verify [req form $req password] [$user prop password]]
+    && [::trails::auth::totp::verify $secret [req form $req code]]} {
   $user prop totp_secret $secret
   $user save
+  return [::trails::auth::start_session [my redirect /account/security 303] $user]
 }
 ```
 

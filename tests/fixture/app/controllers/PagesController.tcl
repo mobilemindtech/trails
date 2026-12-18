@@ -5,6 +5,7 @@ namespace eval ::controllers {
     Controller {
       route-prefix /site
       filters {* {Audit enter *}}
+      allowed-methods {saved post hello any}
     }
     # no next: the controller must work anyway
     constructor {} {}

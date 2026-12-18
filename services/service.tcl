@@ -24,18 +24,14 @@ namespace eval ::trails::services {
   # Declare a service, in the body of its class
   proc Service {{cfg {}}} {
     variable Configs
-    uplevel 1 {superclass ::trails::services::AppService}
-    dict set Configs [uplevel 1 self] $cfg
+    set cls [uplevel 1 self]
+    ::trails::di::declare_kind $cls ::trails::services::AppService
+    dict set Configs $cls $cfg
   }
 
   proc config_of {cls} {
     variable Configs
-    foreach c [concat [list $cls] [info class superclasses $cls]] {
-      if {[dict exists $Configs $c]} {
-        return [dict get $Configs $c]
-      }
-    }
-    return {}
+    ::trails::di::merged_config $Configs $cls
   }
 
   # The class of the domain of a service class: from its config, else
@@ -174,9 +170,9 @@ namespace eval ::trails::services {
   }
 
   # Raise a validation error: errors is a dict {field message ...}
+  # (a throw: inside with_transaction it rolls back too)
   proc invalid {errors} {
-    return -code error -level 2 -errorcode [list TRAILS VALIDATION $errors] \
-      "invalid: [join [dict values $errors] {; }]"
+    throw [list TRAILS VALIDATION $errors] "invalid: [join [dict values $errors] {; }]"
   }
   namespace export invalid
 }

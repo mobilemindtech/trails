@@ -47,6 +47,9 @@ jobs:
           # the bundled packages run the tclsh just built: its libtcl is here
           export LD_LIBRARY_PATH="$PWD"
           ./configure --prefix="$TCL_PREFIX" > /dev/null
+          # tclsh first: the configure of the packages (pkgs/) runs it, and a
+          # parallel make could start it before tclsh is linked
+          make -j"$(nproc)" tclsh > /dev/null
           make -j"$(nproc)" > /dev/null
           make install > /dev/null
 

@@ -247,4 +247,39 @@ test testing_query_values_with_equals {} -body {
   body [request GET {/secure/me?user=a=b&x}]
 } -result {a=b}
 
+test csrf_writes_need_the_token {} -body {
+  list [st [request POST /plain -csrf 0]] [st [request POST /plain]] \
+    [st [request POST /plain -csrf 0 -headers {authorization {Bearer abc}}]] \
+    [st [request POST /plain -headers {x-csrf-token 0123}]] \
+    [st [request GET /plain]]
+} -result {403 200 200 403 200}
+
+test csrf_exempt_routes {controllers with csrf false and web.routes with csrf: false} -body {
+  list [st [request POST /hook/receive -csrf 0]] [st [request POST /webhook/pay -csrf 0]] \
+    [st [request POST /site/pages/saved -csrf 0]]
+} -result {200 200 403}
+
+test csrf_in_views {the field and the token in the context; the cookie with the page} -body {
+  set r [request GET /site/pages/form]
+  lassign [split [body $r] |] form token
+  set cookie [::trails::testing::header $r set-cookie]
+  list [expr {$form eq "<form><input type=\"hidden\" name=\"_csrf\" value=\"$token\"></form>"}] \
+    [string match "csrf=$token;*" $cookie] \
+    [::trails::testing::header [request GET /site/pages/hello] set-cookie]
+} -result {1 1 {}}
+
+test csrf_method_override {a DELETE by _method needs the token too} -setup {
+  ::trails::testing::reset_database
+  request POST /note -form {title a}
+} -body {
+  list [st [request POST /note/1 -csrf 0 -form {_method DELETE}]] [st [request POST /note/1 -form {_method DELETE}]]
+} -result {403 303}
+
+test html_csrf_helper {} -body {
+  set t [::trails::csrf::token_for]
+  set req [::tfast::http::new_request [dict create method GET path / headers {}]]
+  set req [::tfast::http::req_set $req csrf_token $t]
+  expr {[::trails::html::capture { ::trails::html::csrf $req }] eq "<input type=\"hidden\" name=\"_csrf\" value=\"$t\">"}
+} -result 1
+
 cleanupTests

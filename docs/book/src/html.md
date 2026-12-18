@@ -42,6 +42,7 @@ tag ?-atributo valor ...? ?script?
 | `capture script` | o HTML de um script, dentro de outro |
 | `document ?-title -lang -css -js -head -body-attrs? script` | a página inteira |
 | `tag nome ...` | uma tag sem comando próprio (`source`, `time`, que já são comandos Tcl) |
+| `csrf req` | o input escondido com o token CSRF da requisição, num `form` |
 
 ```tcl
 p { t "Leia "; a -href /docs - "a documentação"; t " antes." }

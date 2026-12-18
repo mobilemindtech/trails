@@ -23,9 +23,15 @@ namespace eval ::controllers {
     method page {req} { my render -model {name <b>ana</b>} }
     method other_view {req} { my render -view /shared -model {v 1} }
     method tpl {req} { my render -tpl-text {T={{x}}} -model {x 7} }
+    method form {req} { my render -tpl-text {<form>{{csrf_field|safe}}</form>|{{csrf_token}}} -model {} }
     method data {req} { my json {n 1 s 01} {n int s str} }
     method boom {req} { error kaboom }
     method saved {req} { my render -json [::sjson::encode dict [my input $req] -indent false] }
+  }
+  # an API that is not called from the pages of the site
+  oo::class create HookController {
+    Controller { csrf false allowed-methods {receive post} }
+    method receive {req} { my render -text received }
   }
   oo::class create BrokenController {
     Controller {}

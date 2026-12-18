@@ -50,7 +50,7 @@ namespace eval ::trails::html {
     track u ul var video wbr
   }
 
-  namespace export tag t raw comment doctype capture document escape attrs
+  namespace export tag t raw comment doctype capture document escape attrs csrf
 
   proc escape {text} {
     string map {& &amp; < &lt; > &gt; \" &quot; ' &#39;} $text
@@ -146,6 +146,12 @@ namespace eval ::trails::html {
   # HTML as it is
   proc raw {args} {
     Emit [join $args ""]
+  }
+
+  # The hidden input with the CSRF token of the request (in a form)
+  proc csrf {req} {
+    set t [::trails::csrf::token $req]
+    if {$t ne ""} { tag input -type hidden -name _csrf -value $t }
   }
 
   proc comment {text} {

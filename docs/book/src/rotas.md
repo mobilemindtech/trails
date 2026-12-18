@@ -98,7 +98,7 @@ web:
 | Middleware | |
 |---|---|
 | `request_id ?header NOME?` | um id por request (o que veio do cliente, se for curto), em `ctx request_id` e na resposta |
-| `security_headers ?frame F? ?referrer P? ?hsts S? ?csp P? ?coop P?` | cabeçalhos de segurança, em respostas que não os definem |
+| `security_headers ?frame F? ?referrer P? ?hsts S? ?csp P? ?coop P? ?nosniff B?` | cabeçalhos de segurança, em respostas que não os definem |
 | `origin_check ?origins LISTA?` | 403 para POST, PUT, PATCH, DELETE e websockets vindos de outro site |
 | `cors ?origin LISTA? ?methods M? ?headers H? ?expose H? ?credentials B? ?max-age S?` | CORS, com resposta ao preflight |
 | `rate_limit ?limit N? ?per S? ?key CMD? ?name N?` | no máximo N requisições por período e cliente (429), contadas entre todos os workers |
@@ -108,6 +108,7 @@ web:
 | `basic_auth ?users D? ?check CMD? ?realm R?` | autenticação HTTP Basic |
 | `bearer_auth ?tokens D? ?check CMD? ?realm R?` | `Authorization: Bearer` |
 | `etag` | ETag fraco e 304 para `If-None-Match` |
+| `csrf ...` | token nos formulários; o Trails já o liga (veja [Autenticação](auth.md#csrf)) |
 
 A lista completa e as opções estão no README do
 [tfast](https://github.com/mobilemindtech/tfast).

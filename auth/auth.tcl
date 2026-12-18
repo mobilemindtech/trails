@@ -357,7 +357,8 @@ namespace eval ::trails::auth {
   proc login_page {req {status 200} {error ""} {username ""} {otp 0}} {
     set ctx [dict create \
                next [next_path [::tfast::req query $req next [::tfast::req form $req next ""]]] \
-               error $error username $username otp $otp action [cfg login /login]]
+               error $error username $username otp $otp action [cfg login /login] \
+               csrf_token [::trails::csrf::token $req] csrf_field [::trails::csrf::field $req]]
     set file [::trails::views::find [cfg login_view login.html]]
     if {$file ne ""} {
       return [::tfast::render -status $status -html [::trails::views::render_file $file $ctx]]
@@ -374,6 +375,9 @@ namespace eval ::trails::auth {
           ::trails::html::p -role alert -style color:#b00 - $error
         }
         ::trails::html::input -type hidden -name next -value $next
+        if {$csrf_token ne ""} {
+          ::trails::html::input -type hidden -name _csrf -value $csrf_token
+        }
         ::trails::html::p {
           ::trails::html::label {
             ::trails::html::t Username

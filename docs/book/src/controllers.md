@@ -50,6 +50,7 @@ Controller {
   route-prefix /admin                  ;# /admin/posts/...
   allowed-methods {hello get,post}     ;# métodos por ação (padrão: get; any para todos)
   permit {title body published}        ;# campos que o scaffold aceita de um formulário
+  csrf false                           ;# sem token CSRF (APIs, webhooks)
   filters {* {auth enter *} save {audit leave post}}
   roles {* admin index {}}             ;# veja Autenticação
   inject {CommentService {mail PostMailer}}

@@ -18,7 +18,11 @@ namespace eval ::trails::filters {
     set ctype [dict get $req ctype]
     if {$m eq "" && ([string match -nocase application/x-www-form-urlencoded* $ctype]
                      || [string match -nocase multipart/form-data* $ctype])} {
-      set m [::tfast::req form $req _method]
+      # parsed once: the next ones read it from ctx
+      lassign [::tfast::http::parse_form $req] fields files
+      set req [::tfast::http::req_set $req form $fields]
+      set req [::tfast::http::req_set $req files $files]
+      set m [dict getdef $fields _method ""]
     }
     set m [string toupper $m]
     if {$m in {PUT PATCH DELETE}} {

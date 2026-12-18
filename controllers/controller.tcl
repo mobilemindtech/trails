@@ -16,6 +16,7 @@ package require tools
 #       roles {* user delete admin index {}}   ;# or "admin,root" for every action
 #       inject {CartService {mail OrderMailer}}  ;# variables cartService and mail
 #       permit {name email age active}      ;# fields the scaffold takes from a form
+#       csrf false                          ;# no CSRF token (an API, webhooks)
 #     }
 #     method hello {req} { my render -text "hello, [req param $req name]" }
 #   }
@@ -148,6 +149,9 @@ namespace eval ::trails::controllers {
         set handler [list req "::trails::controllers::dispatch [list $obj [dict get $r action]] \$req"]
         foreach m [dict get $r methods] {
           ::tfast::tfast $m [dict get $r path] $handler
+        }
+        if {![string is true -strict [dict getdef [config_of $cls] csrf true]]} {
+          ::trails::csrf::exempt [dict get $r path]
         }
         lappend all [dict merge $r [dict create controller $cls]]
       }
@@ -599,6 +603,8 @@ namespace eval ::trails::controllers {
                   action $Action \
                   base [expr {$Base eq "" ? "/" : $Base}] \
                   prefix [string trimright $Base /] \
+                  csrf_token [::trails::csrf::token $Request] \
+                  csrf_field [::trails::csrf::field $Request] \
                   env [::trails::configs::getenv]]
       if {"view_context" in [info object methods [self] -all]} {
         set base [dict merge $base [my view_context $Request]]

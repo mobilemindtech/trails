@@ -21,6 +21,12 @@ web:
     - path: /plain
       methods: get,post
       handler: ::plain_handler
+    - path: /webhook
+      csrf: false
+      routes:
+        - path: /pay
+          methods: post
+          handler: ::plain_handler
     - path: /api
       enter:
         - ::fake_auth

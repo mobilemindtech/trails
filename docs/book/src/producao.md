@@ -36,6 +36,7 @@ descuido (com a pilha dos erros nas páginas e segredos de desenvolvimento).
   segundo fator.
 - `permit` nos controllers de scaffold, e `allowed-methods` com `post` nas
   ações que mudam dados.
+- O CSRF ligado (o padrão), com `{{csrf_field|safe}}` em todo formulário.
 - Os campos `session_version` e `totp_step` no model de usuários.
 - `log.level: info` e `web.server.log` para o access log.
 

@@ -23,6 +23,7 @@ foreach f {
   html/html.tcl
   auth/crypto.tcl
   auth/auth.tcl
+  csrf/csrf.tcl
   jobs/jobs.tcl
   mail/mail.tcl
   controllers/controller.tcl
@@ -157,6 +158,7 @@ namespace eval ::trails::app {
     foreach mw [config getdef web middlewares {}] {
       register_middleware $mw
     }
+    ::trails::csrf::configure
 
     foreach dir [config getdef web public assets {}] {
       if {[file isdirectory $dir]} {
@@ -209,8 +211,9 @@ namespace eval ::trails::app {
   #             one of these roles ("*": any user), else 401 (or the login
   #             page) or 403
   #   websocket true: the handler is a proc {event sock data}
+  #   csrf      false: writes without the token of the forms (webhooks)
   #   routes    items below this path, which get its enter, leave and roles
-  proc register_config_routes {{items ""} {prefix ""} {enter {}} {leave {}} {roles {}} {top 1}} {
+  proc register_config_routes {{items ""} {prefix ""} {enter {}} {leave {}} {roles {}} {top 1} {csrf 1}} {
     if {$top} {
       set items [config getdef web routes {}]
     }
@@ -222,9 +225,10 @@ namespace eval ::trails::app {
       set r_leave [concat [dict getdef $r leave {}] $leave]
       set r_roles [::trails::auth::parse_roles [dict getdef $r roles ""]]
       if {![llength $r_roles]} { set r_roles $roles }
+      set r_csrf [expr {$csrf && [string is true -strict [dict getdef $r csrf true]]}]
 
       if {[dict exists $r routes]} {
-        lappend result {*}[register_config_routes [dict get $r routes] $path $r_enter $r_leave $r_roles 0]
+        lappend result {*}[register_config_routes [dict get $r routes] $path $r_enter $r_leave $r_roles 0 $r_csrf]
       }
       if {$handler eq ""} {
         if {![dict exists $r routes]} {
@@ -263,6 +267,7 @@ namespace eval ::trails::app {
       foreach m $methods {
         ::tfast::tfast [string trim $m] $path {*}$before $code {*}$r_leave
       }
+      if {!$r_csrf} { ::trails::csrf::exempt $path }
       lappend result [dict create methods $methods path $path action $handler controller $cls roles $r_roles]
     }
     return $result

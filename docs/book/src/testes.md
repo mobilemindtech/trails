@@ -59,6 +59,16 @@ controllers do tfast, sem rede:
 | `-body bytes` e `-content-type tipo` | outro corpo |
 | `-accept tipo` | cabeçalho `Accept` |
 | `-headers dict` | outros cabeçalhos (`cookie`, `authorization`...) |
+| `-csrf 0` | sem o token CSRF |
+
+POST, PUT, PATCH e DELETE levam o token CSRF que uma página do site daria,
+preso à sessão do cookie dado. Para testar a recusa, use `-csrf 0`:
+
+```tcl
+test needs_token {} -body {
+  dict get [request POST /post -csrf 0 -form {title x}] status
+} -result 403
+```
 
 A resposta é um dict com `status`, `headers`, `body`, `kind`, `ctype` e
 `error`. `header resp nome` lê um cabeçalho em qualquer caixa.

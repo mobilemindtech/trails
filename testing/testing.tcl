@@ -87,12 +87,26 @@ namespace eval ::trails::testing {
   #   -content-type T
   #   -accept T       Accept header
   #   -headers DICT
+  #   -csrf 0         without the CSRF token (it goes with POST, PUT, PATCH
+  #                   and DELETE, as from a page of the site)
   # Returns the response, a dict: status headers body kind ctype error
   proc request {method path args} {
-    set opts [dict merge {-form {} -json {} -body {} -content-type {} -accept {} -headers {}} $args]
+    set opts [dict merge {-form {} -json {} -body {} -content-type {} -accept {} -headers {} -csrf 1} $args]
     set headers {}
     dict for {k v} [dict get $opts -headers] {
       dict set headers [string tolower $k] $v
+    }
+    # the CSRF token a page would have given (-csrf 0: without it)
+    if {[string toupper $method] in {POST PUT PATCH DELETE} && [dict get $opts -csrf]
+        && [::trails::csrf::enabled] && ![dict exists $headers x-csrf-token]} {
+      set session ""
+      if {[::trails::auth::enabled]} {
+        set cookies [::tfast::http::parse_cookies [dict getdef $headers cookie ""]]
+        set session [dict getdef $cookies $::trails::auth::cookie ""]
+      }
+      set t [::trails::csrf::token_for $session]
+      dict set headers x-csrf-token $t
+      dict set headers cookie [string trimleft "[dict getdef $headers cookie ""]; csrf=$t" "; "]
     }
     set body [dict get $opts -body]
     set ctype [dict get $opts -content-type]

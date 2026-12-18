@@ -25,7 +25,7 @@ TEST     ?=
 PACKAGE := trails
 VERSION := $(shell sed -n 's/.*ifneeded trails \([0-9.]*\).*/\1/p' pkgIndex.tcl)
 SOURCES := pkgIndex.tcl trails.tcl template_generator.tcl
-DIRS    := auth configs controllers database dev di domain filters html jobs lifecycle mail services testing templates views
+DIRS    := auth configs controllers csrf database dev di domain filters html jobs lifecycle mail services testing templates views
 DOCS    := Readme.md $(wildcard LICENSE)
 
 GITHUB := https://github.com/mobilemindtech

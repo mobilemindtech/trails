@@ -40,8 +40,9 @@ web:
     assets: [./app/assets]
     extensions: '*'
   middlewares: [NOME ?args?, {path: P, use: "NOME ?args?"}]
-  routes: [{path, methods, handler, enter, leave, roles, websocket, routes}]
+  routes: [{path, methods, handler, enter, leave, roles, websocket, csrf, routes}]
   websocket: {path: P, handler: PROC}
+  csrf: true                             # ou {enabled, exempt: [GLOB], secret}
 
 auth:
   enabled: false
@@ -95,7 +96,7 @@ datasource:
 
 Opções: `scaffold`, `domain`, `service`, `route-path`, `route-prefix`,
 `allowed-methods` (padrão `get`), `filters`, `roles`, `inject`, `permit`,
-`abstract`, `websocket`.
+`csrf`, `abstract`, `websocket`.
 
 Métodos especiais: `enter {req}`, `leave {req resp}`, `recover {req err}`,
 `view_context {req}`, `on_open {sock info}`, `on_message {sock text}`,
@@ -171,10 +172,12 @@ roles`, `create_user u p ?roles? ?valores?`, `set_password user p`,
 `::trails::auth::totp`: `secret`, `code secret`, `verify secret code`,
 `step_of secret code`, `uri secret conta emissor`. `::trails::auth::password`: `hash`, `verify`.
 
+`::trails::csrf`: `token req`, `field req`, `enabled`, `token_for ?sessão?`.
+
 ## Testing
 
 `::trails::testing`: `boot`, `request METHOD PATH ?-form -json -body
--content-type -accept -headers?`, `header resp nome`, `reset_database
+-content-type -accept -headers -csrf?`, `header resp nome`, `reset_database
 ?tabela ...?`, `mails`, `clear_mails`, `run_jobs`, `run_all dir ?opções?`.
 
 ## Erros

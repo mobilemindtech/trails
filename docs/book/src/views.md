@@ -81,7 +81,10 @@ Um template pode estender outro que também estende: um `simple.html` estende
 ## O que os templates recebem
 
 - o model passado em `-model`;
-- `controller`, `action`, `base` (o path do controller) e `env`;
+- `controller`, `action`, `base` (o path do controller), `prefix` (o path
+  sem a barra final) e `env`;
+- `csrf_field` (o input escondido com o token, para `{{csrf_field|safe}}`
+  em cada formulário) e `csrf_token` (veja [CSRF](auth.md#csrf));
 - o dict de `view_context`, quando o controller tem esse método
   (veja [Controllers](controllers.md#view_context)).
 

@@ -7,6 +7,7 @@
   <div class="card-header"><h5 class="mb-0">New __NAME__</h5></div>
   <div class="card-body">
     <form action="{{base}}" method="post">
+      {{csrf_field|safe}}
       {% include form.html %}
       <a href="{{base}}" class="btn btn-secondary">Cancel</a>
       <button class="btn btn-primary">Create</button>

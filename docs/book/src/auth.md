@@ -200,6 +200,67 @@ method enter {req} {
 }
 ```
 
+## CSRF
+
+O Trails liga o middleware `csrf` do tfast. POST, PUT, PATCH e DELETE
+precisam do token da página: no campo `_csrf` de um formulário ou no
+cabeçalho `X-CSRF-Token`. Sem ele, a resposta é 403.
+
+```html
+<form method="post" action="/cart/add/{{product.id}}">
+  {{csrf_field|safe}}
+  ...
+</form>
+```
+
+- Os templates recebem `csrf_field` (o input escondido; use `|safe`) e
+  `csrf_token`. Para um `fetch`, ponha o token numa `<meta>` e envie o
+  cabeçalho:
+
+  ```html
+  <meta name="csrf" content="{{csrf_token}}">
+  ```
+  ```js
+  fetch("/cart/add/1", {method: "POST", headers: {"X-CSRF-Token":
+    document.querySelector("meta[name=csrf]").content}})
+  ```
+
+- Na DSL de HTML: `::trails::html::csrf $req` dentro do `form`.
+- A página de login padrão e os formulários do gerador já trazem o campo.
+- O token fica preso à sessão: depois do login (ou do logout), as páginas
+  trazem um novo, e um token de antes é recusado.
+- O cookie `csrf` só vai na resposta de uma página que pediu o token, e só
+  quando a requisição não tinha um válido.
+- A chave vem de `auth.secret` (ou de `web.csrf.secret`), então todos os
+  processos do site aceitam os mesmos tokens.
+- Ficam de fora:
+  - requisições com `Authorization: Bearer` e sem cookie de sessão, que o
+    navegador não manda sozinho;
+  - os controllers com `csrf false`;
+  - as rotas de `web.routes` com `csrf: false` (vale também para as rotas
+    abaixo delas);
+  - os paths de `web.csrf.exempt`.
+
+```yaml
+web:
+  csrf: true             # padrão; false desliga
+  # ou:
+  csrf:
+    exempt: [/hooks/*]   # globs de paths sem a verificação
+    secret: ...          # sem auth: a chave (padrão: aleatória por processo)
+```
+
+```tcl
+oo::class create WebhookController {
+  Controller { csrf false allowed-methods {stripe post} }
+  method stripe {req} { ... }   ;# confere a assinatura do Stripe
+}
+```
+
+O `origin_check` continua útil junto: ele recusa o que vem de outras
+origens; o token cobre o que chega sem `Origin` e o que vem de outros
+subdomínios.
+
 ## Pela linha de comando
 
 ```

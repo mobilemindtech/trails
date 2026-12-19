@@ -102,5 +102,21 @@ test generate_postgres_timestamp {} -body {
   }
 } -result 1
 
+test generate_auth {generate auth: the User model and the app_user migration} -body {
+  set adir [makeDirectory generated_auth]
+  set old [pwd]
+  cd $adir
+  try {
+    ::trails::template::generator::generate auth -driver mysql
+    set fd [open app/domain/user.tcl]; set user [read $fd]; close $fd
+    set fd [open app/migrations/001_create_app_user.sql]; set sql [read $fd]; close $fd
+    list [string match {*oo::class create User*} $user] [string match {*id_ int primary key auto_increment*} $sql] \
+      [string match {*-- down*drop table app_user;*} $sql]
+  } finally {
+    cd $old
+    removeDirectory generated_auth
+  }
+} -result {1 1 1} -match glob -output *
+
 removeDirectory generated
 cleanupTests

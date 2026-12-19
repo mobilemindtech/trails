@@ -138,4 +138,31 @@ test asset_new_content {a changed file gets a new version} -setup {
   list [string length $v1] [expr {$v1 ne $v2}]
 } -cleanup { file delete $f } -result {10 1}
 
+test crypto_sha256 {SHA-256 of libcrypto: known digests} -body {
+  list [binary encode hex [::trails::auth::crypto::sha256 ""]] \
+    [binary encode hex [::trails::auth::crypto::sha256 abc]]
+} -result {e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad}
+
+test crypto_sha256_file {a file of several parts of 1 MB: the same as tcllib} -setup {
+  set f [file normalize ./app/assets/big.bin]
+  set fh [open $f wb]
+  for {set i 0} {$i < 2600} {incr i} { puts -nonewline $fh [string repeat [format %c [expr {$i % 256}]] 1000] }
+  close $fh
+} -body {
+  expr {[binary encode hex [::trails::auth::crypto::sha256_file $f]] eq [::sha2::sha256 -hex -filename $f]}
+} -cleanup { file delete $f } -result 1
+
+test asset_no_event_loop {the hash of an asset does not run the event loop (another request would get in)} -setup {
+  # several reads (tcllib's sha2 -filename read in parts, with vwait between them)
+  set f [file normalize ./app/assets/loop.css]
+  set fh [open $f w]; puts -nonewline $fh [string repeat "body \{\}\n" 25000]; close $fh
+  unset -nocomplain ::loop_ran
+} -body {
+  after 0 {set ::loop_ran 1}
+  set v [::trails::assets::version loop.css]
+  set ran [info exists ::loop_ran]
+  update
+  list [string length $v] $ran [info exists ::loop_ran]
+} -cleanup { file delete $f } -result {10 0 1}
+
 cleanupTests

@@ -8,7 +8,7 @@ namespace eval ::trails::auth::crypto {
 
   variable loaded 0
 
-  namespace export random_bytes hmac pbkdf2 equal b64url b64url_decode random_token
+  namespace export random_bytes hmac pbkdf2 equal b64url b64url_decode random_token sha256 sha256_file
 
   proc Load {} {
     variable loaded
@@ -22,6 +22,12 @@ namespace eval ::trails::auth::crypto {
         {md:pointer key:bytes keylen:int data:bytes n:ulong out:bytes[64]:out outlen:uint:out} pointer
       tjit::ffi::func trails_crypto PKCS5_PBKDF2_HMAC \
         {pass:bytes passlen:int salt:bytes saltlen:int iter:int md:pointer keylen:int out:bytes[keylen]:out} int
+      # digests in parts (sha256_file)
+      tjit::ffi::func trails_crypto EVP_MD_CTX_new {} pointer
+      tjit::ffi::func trails_crypto EVP_MD_CTX_free {ctx:pointer:dispose} void
+      tjit::ffi::func trails_crypto EVP_DigestInit_ex {ctx:pointer md:pointer impl:intptr} int
+      tjit::ffi::func trails_crypto EVP_DigestUpdate {ctx:pointer data:bytes n:size_t} int
+      tjit::ffi::func trails_crypto EVP_DigestFinal_ex {ctx:pointer out:bytes[64]:out outlen:uint:out} int
     } on error {err} {
       return -code error -errorcode {TRAILS CRYPTO} "authentication needs OpenSSL's libcrypto: $err"
     }
@@ -59,6 +65,61 @@ namespace eval ::trails::auth::crypto {
     set data [binary_or_utf8 $data]
     if {[HMAC $md $key [string length $key] $data [string length $data] out len] eq ""} {
       return -code error -errorcode {TRAILS CRYPTO} "HMAC failed"
+    }
+    string range $out 0 [expr {$len - 1}]
+  }
+
+  # SHA-256 of data (bytes, or text in UTF-8). Bytes
+  proc sha256 {data} {
+    Load
+    set ctx [Digest_start]
+    try {
+      Digest_update $ctx [binary_or_utf8 $data]
+      return [Digest_end $ctx]
+    } finally {
+      EVP_MD_CTX_free $ctx
+    }
+  }
+
+  # SHA-256 of a file, read in parts of 1 MB with plain (blocking) reads:
+  # no event loop runs while it hashes, unlike tcllib's sha2 -filename,
+  # which waits with vwait and lets other requests in. Bytes
+  proc sha256_file {file} {
+    Load
+    set fd [open $file rb]
+    set ctx ""
+    try {
+      set ctx [Digest_start]
+      while {1} {
+        set chunk [read $fd 1048576]
+        if {$chunk eq ""} { break }
+        Digest_update $ctx $chunk
+      }
+      return [Digest_end $ctx]
+    } finally {
+      close $fd
+      if {$ctx ne ""} { EVP_MD_CTX_free $ctx }
+    }
+  }
+
+  proc Digest_start {} {
+    set ctx [EVP_MD_CTX_new]
+    if {[EVP_DigestInit_ex $ctx [EVP_sha256] 0] != 1} {
+      EVP_MD_CTX_free $ctx
+      return -code error -errorcode {TRAILS CRYPTO} "EVP_DigestInit_ex failed"
+    }
+    return $ctx
+  }
+
+  proc Digest_update {ctx data} {
+    if {[EVP_DigestUpdate $ctx $data [string length $data]] != 1} {
+      return -code error -errorcode {TRAILS CRYPTO} "EVP_DigestUpdate failed"
+    }
+  }
+
+  proc Digest_end {ctx} {
+    if {[EVP_DigestFinal_ex $ctx out len] != 1} {
+      return -code error -errorcode {TRAILS CRYPTO} "EVP_DigestFinal_ex failed"
     }
     string range $out 0 [expr {$len - 1}]
   }

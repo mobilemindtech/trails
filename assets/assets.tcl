@@ -65,10 +65,24 @@ namespace eval ::trails::assets {
       lassign [dict get $Digests $file] mtime size hex b64
       if {$mtime == $st(mtime) && $size == $st(size)} { return [list $hex $b64] }
     }
-    set hex [::sha2::sha256 -hex -filename $file]
-    set b64 [binary encode base64 [binary decode hex $hex]]
+    set bytes [Sha256 $file]
+    set hex [binary encode hex $bytes]
+    set b64 [binary encode base64 $bytes]
     dict set Digests $file [list $st(mtime) $st(size) $hex $b64]
     return [list $hex $b64]
+  }
+
+  # SHA-256 (bytes) of a file: libcrypto (fast, and no event loop while it
+  # reads); without it, tcllib's sha2 over the content read at once (never
+  # sha2 -filename, which runs vwait in the middle of a request)
+  proc Sha256 {file} {
+    if {![catch {::trails::auth::crypto::sha256_file $file} bytes]} {
+      return $bytes
+    }
+    package require sha256
+    set fd [open $file rb]
+    try { set data [read $fd] } finally { close $fd }
+    binary decode hex [::sha2::sha256 -hex $data]
   }
 
   # The version of a name: 10 characters of the hash, or "" (no such file)

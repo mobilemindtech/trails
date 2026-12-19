@@ -145,7 +145,7 @@ namespace eval ::trails::template::generator {
       __NAME__ [dict get $m Name] \
       __VAR__ [dict get $m var] \
       __TABLE__ [dict get $m table] \
-      __PERMIT__ [dict keys [dict get $m fields]]] $extra] $text
+      __PERMIT__ [dict keys [dict getdef $m fields {}]]] $extra] $text
   }
 
   # tests/helper.tcl and tests/all.tcl, when the application has none

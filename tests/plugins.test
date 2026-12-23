@@ -155,4 +155,149 @@ test obs_data_and_log {the JSON of the page; a JSON line per request} -setup {
   ${::trails::plugins::observability::log}::logproc info ${::trails::plugins::observability::log}::stdoutcmd
 } -result {1 /site/pages/hello 1}
 
+proc obs {cmd args} { ::trails::plugins::observability::$cmd {*}$args }
+proc obs_data {} { ::sjson::decode [obs data] }
+# (the page is for localhost without auth: the requests of the tests)
+proc obs_get {path} { ::sjson::decode [body [request GET /observability$path]] }
+
+test obs_route_with_alternatives {a | in the route is not a separator} -setup {
+  obs reset
+  if {![llength [::tfast::tfast route match GET /alt/a]]} { ::tfast::tfast get {/alt/:id(a|b)} {req { render -text ok }} }
+} -body {
+  request GET /alt/a
+  metric [obs metrics] {trails_http_requests_total{method="GET",route="/alt/:id(a|b)",status="200"}}
+} -result 1
+
+test obs_errors {grouped, with the stack in the detail and the trace; of the jobs too} -setup {
+  obs reset
+} -body {
+  set r [request GET /site/pages/boom?token=secret]
+  request GET /site/pages/boom
+  catch {::trails::jobs::enqueue Tally boom}
+  set list [dict get [obs_data] error_list]
+  set e [lsearch -inline -index [expr {[lsearch [lindex $list 0] kind] + 1}] $list request]
+  set d [obs_get /error/[dict get $e id]]
+  list [llength $list] [dict get $e count] [dict get $e where] [dict get $e message] [dict exists $e stack] \
+    [string match *PagesController* [dict get $d stack]] [string length [dict get $d trace]] \
+    [st [request GET /observability/error/999]] [string first secret [obs data]]
+} -result {2 2 {GET /site/pages/boom} kaboom 0 1 32 404 -1}
+
+test obs_errors_limit {the one not seen for longer goes} -setup {
+  obs reset
+  ::trails::configs::config set plugins observability keep_errors 2
+} -body {
+  foreach w {a b} { obs KeepError request $w "item 1" stack "" }
+  # a is seen again later than b
+  foreach k [tsv::array names trails_obs_err] {
+    if {[lindex $k 1] eq "b"} { tsv::set trails_obs_err $k [dict replace [tsv::get trails_obs_err $k] last 5] }
+  }
+  obs KeepError request a "item 22" stack ""
+  obs KeepError request c "x" stack ""
+  lsort [lmap e [dict get [obs_data] error_list] { list [dict get $e where] [dict get $e count] }]
+} -cleanup {
+  ::trails::configs::config set plugins observability keep_errors 100
+} -result {{a 2} {c 1}}
+
+test obs_sql {by statement, without its values} -setup {
+  ::trails::testing::reset_database
+  obs reset
+} -body {
+  foreach v {1 2} { $::tcldb::ds select "select * from note where id_ = $v and title_ = 'it''s $v'" }
+  catch {$::tcldb::ds select {select nope from note}}
+  set top [dict get [obs_data] sql_top]
+  list [lsort [lmap s $top { list [dict get $s sql] [dict get $s count] [dict get $s errors] }]] \
+    [obs Statement "select  a1, `b2`\n from t where x in (:x_0, :x_1, :x_2) and y > 1.5 limit 10"]
+} -result {{{{select * from note where id_ = ? and title_ = ?} 2 0} {{select nope from note} 1 1}} {select a1, `b2` from t where x in (:x_0, ...) and y > ? limit ?}}
+
+test obs_last_requests {with their SQL; the plugin's own are not there} -setup {
+  ::trails::testing::reset_database
+  obs reset
+  if {![llength [::tfast::tfast route match GET /two]]} {
+    ::tfast::tfast get /two {req { ::domain::Note count; ::domain::Note count; render -text ok }}
+  }
+} -body {
+  request GET /two?token=secret
+  request GET /health
+  request GET /observability/data
+  set last [dict get [obs_data] last]
+  set d [obs_get /request/[dict get [lindex $last 0] id]]
+  list [llength $last] [dict get [lindex $last 0] path] [dict get $d sql] [llength [dict get $d spans]] \
+    [expr {[dict get [lindex [dict get $d spans] 1] at_ms] >= [dict get [lindex [dict get $d spans] 0] at_ms]}] \
+    [st [request GET /observability/other/1]]
+} -result {1 /two 2 2 1 404}
+
+test obs_last_requests_limit {} -setup {
+  obs reset
+  ::trails::configs::config set plugins observability keep_requests 3
+} -body {
+  for {set i 0} {$i < 5} {incr i} { request GET /no/$i }
+  lmap r [dict get [obs_data] last] { dict get $r path }
+} -cleanup {
+  ::trails::configs::config set plugins observability keep_requests 100
+} -result {/no/4 /no/3 /no/2}
+
+test obs_minutes {60 of them, the last is now} -setup { obs reset } -body {
+  request GET /site/pages/hello
+  request GET /site/pages/boom
+  set m [dict get [obs_data] minutes]
+  # (the minute can change between the two)
+  list [llength $m] [::tcl::mathop::+ {*}[lmap x $m { lindex $x 1 }]] [::tcl::mathop::+ {*}[lmap x $m { lindex $x 2 }]]
+} -result {60 2 1}
+
+test obs_app_metrics {of the application: counter, gauge, summary} -setup { obs reset } -body {
+  obs describe shop_orders_total "Orders\nplaced"
+  obs count shop_orders_total 1 {status paid}
+  obs count shop_orders_total 2 {status paid}
+  obs count shop_orders_total 1 {status {a "b"}}
+  obs gauge shop_carts 5
+  obs gauge shop_carts 0x10
+  obs observe shop_pay_seconds 0.5
+  obs observe shop_pay_seconds 1.5
+  set out [lsearch -all -inline [split [obs metrics] \n] *shop_*]
+  set errors [lmap c {{count a -1} {gauge a x} {gauge a Inf} {gauge {a b} 1} {gauge trails_x 1} {gauge a 1 {x}} {gauge a 1 {x-y 1}} {gauge shop_orders_total 1}} {
+    catch {obs {*}$c}
+  }]
+  list [join $out \n] $errors [llength [dict get [obs_data] app]]
+} -result [list {# TYPE shop_carts gauge
+shop_carts 16
+# HELP shop_orders_total Orders\nplaced
+# TYPE shop_orders_total counter
+shop_orders_total{status="paid"} 3
+shop_orders_total{status="a \"b\""} 1
+# TYPE shop_pay_seconds summary
+shop_pay_seconds_sum 2.0
+shop_pay_seconds_count 2} {1 1 1 1 1 1 1 1} 4]
+
+test obs_app_metrics_limit {new series past the limit are left out} -setup {
+  obs reset
+  set ::trails::plugins::observability::MaxSeries 2
+} -body {
+  foreach i {1 2 3 4} { obs count many_total 1 [list id $i] }
+  obs count many_total 1 {id 1}
+  lsearch -all -inline [split [obs metrics] \n] many_total*
+} -cleanup {
+  set ::trails::plugins::observability::MaxSeries 1000
+} -result {{many_total{id="1"} 2} {many_total{id="2"} 1}}
+
+test obs_job_queue {the table of the jobs, and their time} -setup {
+  ::trails::testing::reset_database
+  obs reset
+  ::trails::configs::config set jobs mode off
+  set ::tally {}
+} -body {
+  set none [metric [obs metrics] {trails_jobs_queue{status="pending"}}]
+  ::trails::jobs::enqueue Tally 1 -at [expr {[clock seconds] - 100}]
+  ::trails::jobs::enqueue Tally 2 -in 500
+  set t [obs metrics]
+  set late [metric $t trails_jobs_late_seconds]
+  run_jobs
+  set t2 [obs metrics]
+  list $none [metric $t {trails_jobs_queue{status="pending"}}] [expr {$late >= 100 && $late < 130}] \
+    [metric $t2 {trails_jobs_queue{status="pending"}}] [metric $t2 trails_jobs_late_seconds] \
+    [metric $t2 {trails_job_duration_seconds_count{job="::jobs::Tally"}}]
+} -cleanup {
+  ::trails::configs::config set jobs mode inline
+  ::trails::testing::reset_database
+} -match glob -result {* 2 1 1 0 1}
+
 cleanupTests

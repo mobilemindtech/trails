@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="{{locale}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{t.console.title}}</title>
+  <link rel="stylesheet" href="/public/trails-console/console.css">
+</head>
+<body>
+  <header>
+    <strong>{{t.console.title}}</strong>
+    <span class="env env-{{env}}">{{env}}</span>
+    <span class="user">{{user}}</span>
+  </header>
+  <form class="verify" method="post" action="{{path}}/verify">
+    {{csrf_field|safe}}
+    <h2>{{t.console.verify.title}}</h2>
+    <p>{{t.console.verify.intro}}</p>
+    {% if error %}<p class="err" role="alert">{{error}}</p>{% endif %}
+    <label for="otp">{{t.console.verify.code}}</label>
+    <input id="otp" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required autofocus>
+    <button type="submit">{{t.console.verify.submit}}</button>
+  </form>
+</body>
+</html>

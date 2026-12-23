@@ -16,3 +16,29 @@ observability:
   done: Feitos
   failed: Falhas
   note: Os números são deste processo, desde que ele subiu. Os percentis são o limite de uma faixa do histograma.
+  per_minute: Requisições por minuto, última hora
+  errors_minute: Erros (5xx) por minuto, última hora
+  avg_minute: Tempo médio por minuto (ms), última hora
+  error_list: Erros
+  error: Erro
+  errors_short: Erros
+  where: Onde
+  last: Último
+  none: Nada ainda
+  requests_last: Últimas requisições
+  request: Requisição
+  status: Status
+  user: Usuário
+  time: Hora
+  show_all: todas
+  show_slow: as mais lentas primeiro
+  show_errors: com erro
+  sql_top: SQL com mais tempo
+  times: Vezes
+  queue: "Na tabela: {pending} pendentes, {running} rodando, {failed} com falha. O job vencido mais antigo está {late} s atrasado."
+  app: Números da aplicação
+  name: Nome
+  type: Tipo
+  value: Valor
+  open: Detalhes
+  close: Fechar

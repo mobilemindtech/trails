@@ -1,0 +1,141 @@
+# The console with auth: the second factor, always in production; and its editor
+package require tcltest
+namespace import ::tcltest::*
+source [file join [file dirname [file normalize [info script]]] helper.tcl]
+
+set yaml [makeFile {
+log: {level: critical}
+web: {template: {views: ./app/views}}
+auth: {enabled: true, secret: 0123456789012345678901234567890123456789, login_rate: ""}
+session: {store: none}
+datasource:
+  test: {driver: sqlite3, database: ':memory:', pool_size: 1}
+plugins:
+  console: {enabled: true, second_factor: false}
+} console.yaml]
+
+namespace eval ::domain {
+  oo::class create User {
+    ::trails::domain::ActiveRecord {
+      table_name app_user
+      fields {
+        id {{id_ int key}} username {{username_ string}} password {{password_ string}} roles {{roles_ string}}
+        totp_secret {{totp_secret_ string}} totp_step {{totp_step_ int}} session_version {{session_version_ int}}
+      }
+    }
+  }
+}
+set ::env(TRAILS_LOG_LEVEL) critical
+::trails::testing::boot -config $yaml
+namespace import ::trails::testing::*
+$::tcldb::ds exec {create table app_user (id_ integer primary key autoincrement, username_ text, password_ text,
+  roles_ text, totp_secret_ text, totp_step_ int, session_version_ int default 0)}
+
+proc st {resp} { dict get $resp status }
+proc cookie_of {resp name} {
+  foreach {k v} [dict get $resp headers] {
+    if {[string equal -nocase $k set-cookie] && [regexp "^($name=\[^;\]*)" $v -> c]} { return $c }
+  }
+  return ""
+}
+set secret [::trails::auth::totp::secret]
+# the cookie of the session of a new user
+proc login {name {roles admin} {totp ""}} {
+  set u [::trails::auth::create_user $name senha-1234 $roles [dict create totp_secret $totp]]
+  set t trails_session=[::trails::auth::token $u]
+  $u destroy
+  return $t
+}
+proc fresh {} {
+  reset_database app_user
+  catch {tsv::unset tfast_rl_trails_console}
+  ::trails::configs::setenv prod
+}
+proc dev {} { ::trails::configs::setenv test }
+proc run {cookies} { request POST /console/run -json {{"code":"expr 6*7"}} -headers [list cookie $cookies] }
+proc verify {cookies code} { request POST /console/verify -form [list code $code] -headers [list cookie $cookies] }
+proc code {{at 0}} { ::trails::auth::totp::code $::secret [expr {[clock seconds] + $at}] }
+
+test second_factor_option_outside_production {second_factor: false holds outside production} -setup fresh -cleanup dev -body {
+  dev
+  set c [login ana]
+  list [st [request GET /console -headers [list cookie $c]]] [string match {*"result":"42"*} [dict get [run $c] body]]
+} -result {200 1}
+
+test production_needs_totp_turned_on {second_factor: false is ignored} -setup fresh -cleanup dev -body {
+  set c [login ana]
+  list [st [request GET /console -headers [list cookie $c]]] [st [run $c]] [st [verify $c 123456]]
+} -result {403 403 403}
+
+test production_asks_for_a_code {the session is not enough, for the page and the runs} -setup fresh -cleanup dev -body {
+  set c [login ana admin $secret]
+  set page [request GET /console -headers [list cookie $c]]
+  set r [run $c]
+  list [st $page] [string match *console/verify* [dict get $page body]] [string match {*id="code"*} [dict get $page body]] \
+    [st $r] [string match {*"verify":true*} [dict get $r body]]
+} -result {200 1 0 403 1}
+
+test production_code_opens_the_console {the code, once} -setup fresh -cleanup dev -body {
+  set c [login ana admin $secret]
+  set code [code]
+  set bad [verify $c 000000x]
+  set ok [verify $c $code]
+  set k [cookie_of $ok trails_console]
+  set again [verify $c $code]
+  list [st $bad] [cookie_of $bad trails_console] [st $ok] [::trails::testing::header $ok location] \
+    [st [run "$c; $k"]] [string match {*id="code"*} [dict get [request GET /console -headers [list cookie "$c; $k"]] body]] \
+    [st $again] [st [run $k]]
+} -result {422 {} 303 /console 200 1 422 401}
+
+test production_form_as_a_browser {the form has its CSRF token} -setup fresh -cleanup dev -body {
+  set c [login ana admin $secret]
+  set page [request GET /console -headers [list cookie $c]]
+  set token ""
+  regexp {name="_csrf"[^>]*value="([^"]+)"} [dict get $page body] -> token
+  set k [cookie_of $page csrf]
+  set r [request POST /console/verify -csrf 0 -form [list _csrf $token code [code]] -headers [list cookie "$c; $k"]]
+  list [expr {$token ne ""}] [st $r] [st [request POST /console/verify -csrf 0 -form {code 1} -headers [list cookie $c]]]
+} -result {1 303 403}
+
+test production_confirmation_is_of_its_user_and_ends {another user, a forged or expired cookie, the logout} -setup fresh -cleanup dev -body {
+  set c [login ana admin $secret]
+  set other [login bia admin [::trails::auth::totp::secret]]
+  set k [cookie_of [verify $c [code]] trails_console]
+  lassign [split [string range $k 15 end] .] expires sig
+  set r [list [st [run "$c; $k"]] [st [run "$other; $k"]] \
+    [st [run "$c; trails_console=[expr {$expires + 1}].$sig"]] [st [run "$c; trails_console=x"]]]
+  # a shorter confirm_minutes holds for the confirmations of before
+  ::trails::configs::config set plugins console confirm_minutes 10
+  lappend r [st [run "$c; $k"]]
+  ::trails::configs::config set plugins console confirm_minutes 30
+  # an expired one, well signed
+  set u [::trails::auth::find_user ana]
+  set old [expr {[clock seconds] - 1}]
+  lappend r [st [run "$c; trails_console=$old.[::trails::plugins::console::Sign $u $old]"]]
+  # after a logout, a new session needs a new code
+  ::trails::auth::revoke_sessions $u
+  set c trails_session=[::trails::auth::token $u]
+  $u destroy
+  lappend r [st [run "$c; $k"]]
+} -result {200 403 403 403 403 403 403}
+
+test production_codes_are_limited {5 tries of a user, then 429} -setup fresh -cleanup dev -body {
+  set c [login ana admin $secret]
+  set other [login bia admin $secret]
+  # (11: a window of the limit can end in the middle)
+  set r {}
+  for {set i 0} {$i < 11} {incr i} { lappend r [st [verify $c 00000x]] }
+  list [expr {429 in $r}] [st [verify $other 00000x]]
+} -result {1 422}
+
+test production_roles {who is not admin does not get to the code} -setup fresh -cleanup dev -body {
+  set c [login leo customer $secret]
+  list [st [request GET /console]] [st [request GET /console -headers [list cookie $c]]] [st [verify $c [code]]]
+} -result {303 403 403}
+
+testConstraint node [expr {![catch {exec node --version}]}]
+test editor {the colors and the indentation} -constraints node -body {
+  exec node [file join $trails_home tests tcl_editor.js]
+} -result ok
+
+cleanupTests

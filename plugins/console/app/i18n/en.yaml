@@ -13,3 +13,12 @@ console:
   ai_placeholder: "Ask the AI for code: the 5 products with the least stock"
   ai_ask: Ask the AI
   ai_hint: the code goes to the editor; review it before you run it
+  indent: Indent
+  keys: "Tab and Shift+Tab indent; Esc and then Tab leaves the editor."
+  verify:
+    title: Confirm the second factor
+    intro: "In production the console asks for a code of your authenticator app."
+    code: Authenticator code
+    submit: Open the console
+    wrong: "Wrong code, or one already used (the one of the login, for example): wait for the next one."
+    expired: "Confirm the second factor again: reload the page."

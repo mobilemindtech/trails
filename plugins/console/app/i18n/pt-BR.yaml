@@ -13,3 +13,12 @@ console:
   ai_placeholder: "Peça código à IA: os 5 produtos com menos estoque"
   ai_ask: Pedir à IA
   ai_hint: o código vai para o editor; revise antes de executar
+  indent: Indentar
+  keys: "Tab e Shift+Tab indentam; Esc e depois Tab sai do editor."
+  verify:
+    title: Confirme o segundo fator
+    intro: "Em produção o console pede um código do seu aplicativo autenticador."
+    code: Código do autenticador
+    submit: Abrir o console
+    wrong: "Código errado ou já usado (o do login, por exemplo): espere o próximo."
+    expired: "Confirme o segundo fator de novo: recarregue a página."

@@ -8,7 +8,9 @@
 #     path: /console
 #     roles: admin          # of auth; without auth, only from localhost
 #                           # in dev
-#     second_factor: true   # the user needs the second factor (TOTP)
+#     second_factor: true   # the user needs the second factor (TOTP). In
+#                           # production always, whatever this says
+#     confirm_minutes: 30   # production: how long a code opens the console
 #     setup: /account/security   # where it is turned on (else 403)
 #     max_output: 1048576   # bytes of output kept
 #
@@ -17,12 +19,16 @@
 # to stdout goes to the page. With "rollback", it runs in a transaction that
 # is rolled back at the end. Each run goes to the log, with the user and the
 # code. There is no time limit: a loop that does not end holds the worker.
+#
+# In production the session is not enough: the console asks for a code of
+# the authenticator, and a signed cookie, only of the console, keeps the
+# confirmation for confirm_minutes. The end of the session ends it too.
 ::trails::plugins::define console {
   version 0.1
   description "Tcl in the server, with the application loaded"
   defaults {
     enabled dev path /console roles admin second_factor true setup ""
-    max_output 1048576
+    max_output 1048576 confirm_minutes 30
   }
   http {
     ::trails::plugins::console::routes
@@ -60,23 +66,37 @@ namespace eval ::trails::plugins::console {
         return -code error -errorcode {TRAILS PLUGIN} "console: roles must not be empty"
       }
       lappend enter [::trails::auth::require_middleware $roles]
-      if {[string is true -strict [opt second_factor]]} {
-        lappend enter {req { ::trails::plugins::console::second_factor $req }}
+      if {[::trails::configs::config is_prod]} {
+        if {![::trails::auth::has_field totp_secret]} {
+          ${log}::error "console: off, in production it needs the second factor (the field totp_secret in [::trails::auth::model])"
+          return {}
+        }
+        if {![string is true -strict [opt second_factor]]} {
+          ${log}::warn "console: second_factor: false is ignored in production"
+        }
       }
+      lappend enter {req { ::trails::plugins::console::second_factor $req }}
     } elseif {[::trails::configs::config is_dev]} {
       lappend enter {req { ::trails::plugins::console::local_only $req }}
     } else {
       ${log}::error "console: off, it needs auth outside dev"
       return {}
     }
-    ::tfast::tfast get $path {*}$enter {req { ::trails::plugins::console::page $req }}
-    ::tfast::tfast post $path/run {*}$enter {req { ::trails::plugins::console::run_action $req }}
+    ::tfast::tfast get $path {*}$enter {req { ::trails::plugins::console::confirmed page $req }}
+    ::tfast::tfast post $path/run {*}$enter {req { ::trails::plugins::console::confirmed run_action $req }}
     ${log}::warn "console at $path: it runs Tcl in the server"
     set roles [expr {[::trails::auth::enabled] ? [::trails::auth::parse_roles [opt roles]] : {}}]
     set routes [list [dict create methods get path $path action console controller {} roles $roles] \
                      [dict create methods post path $path/run action console.run controller {} roles $roles]]
+    if {[::trails::auth::enabled]} {
+      # by user, not by address: six digits are few
+      ::tfast::tfast use $path/verify -method post \
+        [::tfast::middleware::rate_limit limit 5 per 300 name trails_console key ::trails::plugins::console::RateKey]
+      ::tfast::tfast post $path/verify {*}$enter {req { ::trails::plugins::console::verify_action $req }}
+      lappend routes [dict create methods post path $path/verify action console.verify controller {} roles $roles]
+    }
     if {[ai?]} {
-      ::tfast::tfast post $path/ai {*}$enter {req { ::trails::plugins::console::ai_action $req }}
+      ::tfast::tfast post $path/ai {*}$enter {req { ::trails::plugins::console::confirmed ai_action $req }}
       lappend routes [dict create methods post path $path/ai action console.ai controller {} roles $roles]
     }
     return $routes
@@ -108,7 +128,14 @@ namespace eval ::trails::plugins::console {
     ::tfast::render -json "{\"code\":[json::write string $code]}"
   }
 
+  # In production always; elsewhere, as the option says
+  proc second_factor? {} {
+    expr {[::trails::configs::config is_prod] || [string is true -strict [opt second_factor]]}
+  }
+
+  # Enter: the user has the second factor on
   proc second_factor {req} {
+    if {![second_factor?]} { return $req }
     set user [::trails::auth::current_user $req]
     if {$user eq ""} { return [::tfast::render -status 403 -text Forbidden] }
     set ok [expr {![catch {$user prop totp_secret} s] && $s ne ""}]
@@ -118,6 +145,85 @@ namespace eval ::trails::plugins::console {
       return [::tfast::redirect [opt setup] 303]
     }
     ::tfast::render -status 403 -text "Forbidden: the console needs the second factor"
+  }
+
+  # ---- the confirmation, in production: a code of the authenticator, then
+  # the cookie EXPIRES.SIGNATURE. It is signed with the state of the user:
+  # a logout, a new password or a new secret ends it
+
+  variable Cookie trails_console
+
+  proc Sign {user expires} {
+    set id [$user prop [::trails::domain::key [::trails::auth::model]]]
+    ::trails::auth::crypto::b64url [::trails::auth::crypto::hmac sha256 [::trails::auth::secret] \
+      "console|$id|$expires|[::trails::auth::State $user]"]
+  }
+
+  proc Seconds {} {
+    set m [opt confirm_minutes]
+    if {![string is integer -strict $m] || $m < 1} { set m 30 }
+    expr {$m * 60}
+  }
+
+  proc confirmed? {req} {
+    variable Cookie
+    lassign [split [::tfast::req cookies $req $Cookie ""] .] expires sig
+    set now [clock seconds]
+    # (no longer than confirm_minutes says now, if it was changed)
+    if {![string is wideinteger -strict $expires] || $sig eq "" || $expires <= $now
+        || $expires > $now + [Seconds]} {
+      return 0
+    }
+    set user [::trails::auth::current_user $req]
+    if {$user eq ""} { return 0 }
+    set ok [::trails::auth::crypto::equal [Sign $user $expires] $sig]
+    $user destroy
+    return $ok
+  }
+
+  # Run the action, when confirmed; else the page asks for the code, and its
+  # requests get a 403. In the handler, not in an enter of the route: those
+  # run before the middlewares csrf (the token of the form) and i18n
+  proc confirmed {action req} {
+    if {![::trails::configs::config is_prod] || [confirmed? $req]} { return [$action $req] }
+    if {[dict get $req method] in {GET HEAD}} { return [verify_page $req] }
+    ::tfast::render -status 403 \
+      -json [::sjson::encode dict [dict create error [::trails::i18n::t console.verify.expired] verify 1] \
+               -tpl {error str verify bool} -indent false]
+  }
+
+  proc RateKey {req} { ::tfast::req get $req user [dict get $req remote] }
+
+  proc verify_page {req {status 200} {error ""}} {
+    set ctx [dict create path [string trimright [opt path] /] error $error \
+               csrf_field [::trails::csrf::field $req] t [::trails::i18n::tree] \
+               locale [::trails::i18n::current] env [::trails::configs::getenv] \
+               user [::tfast::req get $req user]]
+    set resp [::tfast::render -status $status \
+      -html [::trails::views::render_file [::trails::views::find /trails-console/verify.html] $ctx]]
+    ::tfast::resp header $resp Cache-Control no-store
+  }
+
+  # POST {code}: the cookie, and back to the console
+  proc verify_action {req} {
+    variable log
+    variable Cookie
+    set path [string trimright [opt path] /]
+    set user [::trails::auth::current_user $req]
+    if {$user eq ""} { return [::tfast::render -status 403 -text Forbidden] }
+    try {
+      if {![::trails::auth::use_totp $user [::tfast::req form $req code ""]]} {
+        ${log}::warn "console: wrong code of [$user prop username] from [dict get $req remote]"
+        return [verify_page $req 422 [::trails::i18n::t console.verify.wrong]]
+      }
+      ${log}::notice "console: [$user prop username] confirmed the second factor from [dict get $req remote]"
+      set expires [expr {[clock seconds] + [Seconds]}]
+      set opts [list -maxage [Seconds] -httponly 1 -samesite Strict -path $path]
+      if {[string is true -strict [::trails::auth::cfg secure_cookie false]]} { lappend opts -secure 1 }
+      return [::tfast::resp cookie [::tfast::redirect $path 303] $Cookie $expires.[Sign $user $expires] {*}$opts]
+    } finally {
+      $user destroy
+    }
   }
 
   proc local_only {req} {

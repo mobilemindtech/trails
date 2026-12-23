@@ -40,6 +40,8 @@ secrets).
   the actions that change data.
 - CSRF on (the default), with `{{csrf_field|safe}}` in every form.
 - The `session_version` and `totp_step` fields in the users model.
+- The console off (the default), or on with the second factor, which it always
+  asks for in production (see [Console](console.md#security)).
 - `log.level: info` and `web.server.log` for the access log.
 
 ### Monitoring

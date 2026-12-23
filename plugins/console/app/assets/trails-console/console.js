@@ -4,7 +4,24 @@
   var $ = function (id) { return document.getElementById(id); };
   var meta = function (name) { var m = document.querySelector("meta[name=" + name + "]"); return m ? m.content : ""; };
   var KEY = "trails-console-history";
+  var DRAFT = "trails-console-draft";
   var code = $("code"), runBtn = $("run"), history = $("history");
+  // what was in the editor when the page asked for the code of the authenticator
+  try { code.value = sessionStorage.getItem(DRAFT) || code.value; sessionStorage.removeItem(DRAFT); } catch (e) { /* none */ }
+  var editor = window.TrailsTcl.attach(code, $("colors"));
+
+  // In production the confirmation of the second factor ends after some
+  // minutes: the page asks for it again, and the text comes back
+  function answer(r) {
+    return r.json().catch(function () { return {}; }).then(function (j) {
+      if (r.status === 403 && j.verify) {
+        try { sessionStorage.setItem(DRAFT, code.value); } catch (e) { /* none */ }
+        location.reload();
+      }
+      if (!r.ok) throw new Error(j.error || r.status + " " + r.statusText);
+      return j;
+    });
+  }
 
   function load() { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { return []; } }
   function save(list) { localStorage.setItem(KEY, JSON.stringify(list.slice(0, 50))); }
@@ -29,10 +46,7 @@
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": meta("csrf") },
       body: JSON.stringify({ code: text, rollback: !!(rb && rb.checked) })
-    }).then(function (r) {
-      if (!r.ok) throw new Error(r.status + " " + r.statusText);
-      return r.json();
-    }).then(function (r) {
+    }).then(answer).then(function (r) {
       $("output").textContent = r.output || "";
       $("result").textContent = r.result || "";
       $("error").textContent = r.error || "";
@@ -57,11 +71,9 @@
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": meta("csrf") },
       body: JSON.stringify({ prompt: prompt.value, code: code.value })
-    }).then(function (r) {
-      return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; });
-    }).then(function (r) {
+    }).then(answer).then(function (r) {
       // the code goes to the editor: it runs only when the user says so
-      code.value = r.code;
+      editor.replace(r.code);
       $("meta").textContent = "";
       code.focus();
     }).catch(function (e) {
@@ -80,17 +92,13 @@
   runBtn.addEventListener("click", run);
   code.addEventListener("keydown", function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); }
-    if (e.key === "Tab") {
-      e.preventDefault();
-      var s = code.selectionStart;
-      code.setRangeText("  ", s, code.selectionEnd, "end");
-    }
   });
   history.addEventListener("change", function () {
-    if (history.value !== "") code.value = load()[Number(history.value)] || "";
+    if (history.value !== "") editor.replace(load()[Number(history.value)] || "");
     history.value = "";
     code.focus();
   });
+  $("indent").addEventListener("click", editor.reindent);
   $("clear").addEventListener("click", function () {
     ["output", "result", "error", "meta"].forEach(function (id) { $(id).textContent = ""; });
   });

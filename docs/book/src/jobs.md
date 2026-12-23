@@ -74,7 +74,7 @@ only changes the rows it took.
 
 Each run of a job emits an event on the [event bus](lifecycle.md#events):
 `job.done` with `{job ms}` when `perform` returns, and `job.failed` with
-`{job ms error}` when it raises an error (also on the attempts that will be
+`{job ms error stack}` when it raises an error (also on the attempts that will be
 retried). The [observability](observability.md) plugin counts them.
 
 ```tcl

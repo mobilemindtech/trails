@@ -7,8 +7,36 @@ header .user { margin-left: auto; opacity: .8; }
 .warning { margin: 0; padding: .5rem 1rem; background: #fff4ce; border-bottom: 1px solid #ecd98b; }
 main { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; padding: 1rem; }
 @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-textarea { width: 100%; min-height: 60vh; padding: .75rem; font: 13px/1.45 ui-monospace, monospace;
-  border: 1px solid #c9ced8; border-radius: .4rem; resize: vertical; tab-size: 2; }
+/* the editor: the colors behind a textarea with transparent text. Both
+   need the same font, padding and wrapping */
+.code { position: relative; height: 60vh; min-height: 8rem; overflow: hidden; resize: vertical;
+  background: #fff; border: 1px solid #c9ced8; border-radius: .4rem; }
+.code:focus-within { border-color: #2457c5; box-shadow: 0 0 0 2px rgba(36, 87, 197, .2); }
+.code textarea, .code pre { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; margin: 0;
+  padding: .75rem; border: 0; border-radius: 0; font: 13px/1.45 ui-monospace, monospace; letter-spacing: 0;
+  tab-size: 2; white-space: pre; overflow-wrap: normal; }
+.code pre { overflow: hidden; background: none; pointer-events: none; }
+.code textarea { overflow: auto; resize: none; outline: 0; background: transparent; color: transparent; caret-color: #1d2330; }
+.code textarea.plain { color: #1d2330; }
+.code textarea::placeholder { color: #6b7385; }
+.code textarea::selection { background: rgba(36, 87, 197, .22); }
+.tcl-comment { color: #5f6b7c; font-style: italic; }
+.tcl-string { color: #1a7032; }
+.tcl-var { color: #9a4a00; }
+.tcl-keyword { color: #2048b0; font-weight: 600; }
+.tcl-command, .tcl-name { color: #6f2da8; }
+.tcl-number { color: #a3245d; }
+.tcl-option { color: #0b6b75; }
+.tcl-escape { color: #a3245d; }
+.tcl-bracket { color: #6b7385; }
+@media (forced-colors: active) {
+  .code pre { visibility: hidden; }
+  .code textarea { color: CanvasText; }
+}
+form.verify { max-width: 24rem; margin: 3rem auto; padding: 1.25rem; background: #fff; border: 1px solid #dde1e8; border-radius: .5rem; }
+form.verify label { display: block; margin: .8rem 0 .3rem; }
+form.verify input[name=code] { width: 100%; margin-bottom: 1rem; padding: .5rem .6rem; font: 1.3rem ui-monospace, monospace;
+  letter-spacing: .3em; border: 1px solid #c9ced8; border-radius: .3rem; }
 .bar { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin-top: .5rem; }
 button { padding: .4rem 1rem; border: 0; border-radius: .3rem; background: #2457c5; color: #fff; cursor: pointer; }
 button.secondary { background: #6b7385; }

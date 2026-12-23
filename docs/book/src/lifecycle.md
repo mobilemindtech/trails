@@ -103,7 +103,7 @@ The events of Trails:
 | Event | Data | When |
 |---|---|---|
 | `job.done` | `job ms` | a job's `perform` returned |
-| `job.failed` | `job ms error` | a job's `perform` raised an error |
+| `job.failed` | `job ms error stack` | a job's `perform` raised an error |
 | `mail.sent` | `to subject ms` | a mail was delivered by the transport |
 | `mail.failed` | `to subject ms error` | the transport failed |
 | `ai.request` | `model ms stop_reason` and the usage fields (`input_tokens`, `output_tokens`...) | a request of the [ai](ai.md) plugin answered |

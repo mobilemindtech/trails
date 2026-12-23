@@ -119,7 +119,7 @@ namespace eval ::trails {
 #   ::trails::events::emit job.done [dict create job ::jobs::Clean ms 12]
 #
 # The events of trails:
-#   job.done    {job ms}          job.failed {job ms error}
+#   job.done    {job ms}          job.failed {job ms error stack}
 #   mail.sent   {to subject ms}   mail.failed {to subject ms error}
 namespace eval ::trails::events {
 

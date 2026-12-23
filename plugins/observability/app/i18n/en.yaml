@@ -16,3 +16,29 @@ observability:
   done: Done
   failed: Failed
   note: The numbers are of this process, since it started. The percentiles are the upper bound of a bucket of the histogram.
+  per_minute: Requests per minute, last hour
+  errors_minute: Errors (5xx) per minute, last hour
+  avg_minute: Average time per minute (ms), last hour
+  error_list: Errors
+  error: Error
+  errors_short: Errors
+  where: Where
+  last: Last
+  none: Nothing yet
+  requests_last: Last requests
+  request: Request
+  status: Status
+  user: User
+  time: Time
+  show_all: all
+  show_slow: the slowest first
+  show_errors: with an error
+  sql_top: SQL with the most time
+  times: Times
+  queue: "In the table: {pending} pending, {running} running, {failed} failed. The oldest due job is {late} s late."
+  app: Numbers of the application
+  name: Name
+  type: Type
+  value: Value
+  open: Details
+  close: Close

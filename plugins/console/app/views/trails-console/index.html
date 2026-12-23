@@ -25,7 +25,10 @@
         <span class="hint">{{t.console.ai_hint}}</span>
       </div>
       {% endif %}
-      <textarea id="code" spellcheck="false" autofocus placeholder="{{t.console.placeholder}}"></textarea>
+      <div class="code">
+        <pre id="colors" aria-hidden="true"></pre>
+        <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" autofocus aria-label="Tcl" aria-describedby="keys" placeholder="{{t.console.placeholder}}"></textarea>
+      </div>
       <div class="bar">
         <button id="run" type="button">{{t.console.run}}</button>
         <span class="hint">{{t.console.hint}}</span>
@@ -33,8 +36,10 @@
         <label><input id="rollback" type="checkbox"> {{t.console.rollback}}</label>
         {% endif %}
         <select id="history"><option value="">{{t.console.history}}</option></select>
+        <button id="indent" type="button" class="secondary" title="Alt+Shift+F">{{t.console.indent}}</button>
         <button id="clear" type="button" class="secondary">{{t.console.clear}}</button>
       </div>
+      <p class="hint" id="keys">{{t.console.keys}}</p>
     </section>
     <section class="results">
       <div class="meta" id="meta"></div>
@@ -46,6 +51,7 @@
       <pre id="error" class="err"></pre>
     </section>
   </main>
+  <script src="/public/trails-console/tcl-editor.js"></script>
   <script src="/public/trails-console/console.js"></script>
 </body>
 </html>

@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="obs-data" content="{{path}}/data">
+  <meta name="obs-path" content="{{path}}">
   <title>{{t.observability.title}}</title>
   <link rel="stylesheet" href="/public/trails-observability/observability.css">
 </head>
-<body>
+<body data-open="{{t.observability.open}}">
   <header>
     <strong>{{t.observability.title}}</strong>
     <span class="env env-{{env}}">{{env}}</span>
@@ -25,19 +25,57 @@
       <div class="card"><div class="n" id="rss">–</div><div class="l">{{t.observability.memory}}</div></div>
       <div class="card"><div class="n" id="uptime">–</div><div class="l">{{t.observability.uptime}}</div></div>
     </section>
+    <section class="charts">
+      <figure><figcaption>{{t.observability.per_minute}}</figcaption><div class="chart" id="chart-requests"></div></figure>
+      <figure><figcaption>{{t.observability.errors_minute}}</figcaption><div class="chart bad" id="chart-errors"></div></figure>
+      <figure><figcaption>{{t.observability.avg_minute}}</figcaption><div class="chart" id="chart-ms"></div></figure>
+    </section>
+    <h2>{{t.observability.error_list}}</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>{{t.observability.error}}</th><th class="text">{{t.observability.where}}</th><th>{{t.observability.times}}</th><th>{{t.observability.last}}</th><th></th></tr></thead>
+      <tbody id="error_list" data-empty="{{t.observability.none}}"></tbody>
+    </table></div>
+    <h2>{{t.observability.requests_last}}</h2>
+    <p class="filter"><label><input type="radio" name="show" value="all" checked> {{t.observability.show_all}}</label>
+      <label><input type="radio" name="show" value="slow"> {{t.observability.show_slow}}</label>
+      <label><input type="radio" name="show" value="errors"> {{t.observability.show_errors}}</label></p>
+    <div class="scroll tall"><table>
+      <thead><tr><th>{{t.observability.request}}</th><th>{{t.observability.status}}</th><th>ms</th><th>SQL</th><th>SQL ms</th><th>{{t.observability.user}}</th><th>{{t.observability.time}}</th><th></th></tr></thead>
+      <tbody id="last" data-empty="{{t.observability.none}}"></tbody>
+    </table></div>
+    <h2>{{t.observability.sql_top}}</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>SQL</th><th>{{t.observability.times}}</th><th>{{t.observability.errors_short}}</th><th>total ms</th><th>avg ms</th><th>max ms</th></tr></thead>
+      <tbody id="sql_top" data-empty="{{t.observability.none}}"></tbody>
+    </table></div>
     <h2>{{t.observability.routes}}</h2>
-    <table>
+    <div class="scroll"><table>
       <thead><tr><th>{{t.observability.route}}</th><th>{{t.observability.count}}</th><th>{{t.observability.rate}}</th>
         <th>{{t.observability.errors}}</th><th>avg ms</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th></tr></thead>
       <tbody id="routes"></tbody>
-    </table>
+    </table></div>
     <h2>{{t.observability.jobs}}</h2>
+    <p class="muted" id="queue" data-text="{{t.observability.queue}}"></p>
     <table>
       <thead><tr><th>Job</th><th>{{t.observability.done}}</th><th>{{t.observability.failed}}</th><th>avg ms</th></tr></thead>
       <tbody id="jobs"></tbody>
     </table>
+    <section id="app-section" hidden>
+      <h2>{{t.observability.app}}</h2>
+      <table>
+        <thead><tr><th>{{t.observability.name}}</th><th>{{t.observability.type}}</th><th>{{t.observability.value}}</th></tr></thead>
+        <tbody id="app"></tbody>
+      </table>
+    </section>
     <p class="muted">{{t.observability.note}}</p>
   </main>
+  <div id="tip" role="status" hidden></div>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <form method="dialog"><strong id="detail-title"></strong><button>{{t.observability.close}}</button></form>
+    <p class="muted" id="detail-meta"></p>
+    <pre id="detail-text"></pre>
+    <div id="detail-spans"></div>
+  </dialog>
   <script src="/public/trails-observability/observability.js"></script>
 </body>
 </html>

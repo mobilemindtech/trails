@@ -234,7 +234,7 @@ an error of a subscriber goes to the log.
 | Event | Data |
 |---|---|
 | `job.done` | `job ms` |
-| `job.failed` | `job ms error` |
+| `job.failed` | `job ms error stack` |
 | `mail.sent` | `to subject ms` |
 | `mail.failed` | `to subject ms error` |
 | `ai.request` | `model ms stop_reason` and the usage fields (`input_tokens`, `output_tokens`...) |
@@ -311,6 +311,10 @@ Templates: `{{t.key}}`, and the filters `t:"prefix."`, `number:"2"`, `date`,
 | `names` | the plugins loaded, in order |
 | `dir name` | the folder of a loaded plugin |
 | `find name` | the folder of a plugin: `./plugins/<name>`, the plugins of Trails or the package `trails-<name>`; an error when not found |
+
+`::trails::plugins::observability::count name ?n? ?labels?`, `gauge name value
+?labels?`, `observe name value ?labels?`, `describe name text`: numbers of the
+application in `/metrics`.
 
 `::trails::plugins::observability::check name cmd`: a check of the
 application for `/ready`; `cmd` returns true when it is fine.
